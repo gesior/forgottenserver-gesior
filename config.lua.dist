@@ -226,7 +226,7 @@ camsDir = "cams/"
 camsIncomingPackets = true
 -- remove unfinished .cam files left after a crash on next startup; if false, rename them to .cam.crash for tools/cam-mover/crash-mover.php
 camRemoveOnCrash = true
--- RAM buffer size per recorded cam in KB
+-- RAM buffer size per recorded cam in KB (1-10240), each recording reserves it when it starts
 camsBufferSize = 100
 -- time in seconds between disk writes per recorded cam
 camsSaveInterval = 30
@@ -236,9 +236,12 @@ camsSyncInterval = 0
 camsMaxDuration = 60 * 60
 -- NOTE: an emergency-disable (limits below or a disk write error) keeps cams off until the server restarts,
 -- reloading the config does not enable them again
--- maximum total RAM (in megabytes) used by the cam system; if exceeded, cam system emergency-disables to prevent OOM
+-- maximum RAM (in megabytes) of recorded cams waiting for a disk write (the packet queue below is not included);
+-- if exceeded, cam system emergency-disables to prevent OOM
 camsMaxTotalRam = 512
--- safety circuit breaker queue limit (in megabytes); protects against frozen network mounts (NFS/SMB)
+-- packet queue size (in megabytes, 5-2048), read only at server startup (a config reload does not change it);
+-- startup reserves 2x this value of virtual memory, physical RAM is used only for queued packets;
+-- a full queue (disk too slow, frozen network mount NFS/SMB) emergency-disables cam system
 camsMaxQueueRam = 128
 -- login character list: address of tools/cam-player (may be another machine)
 -- camPlayerPort 0 = do not append cams

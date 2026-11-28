@@ -28,15 +28,6 @@ extern Chat* g_chat;
 
 namespace {
 
-constexpr size_t MAX_CAM_SYNC_COALESCE_PAYLOAD = std::min<size_t>({
-	static_cast<size_t>(NetworkMessage::MAX_PROTOCOL_BODY_LENGTH),
-	static_cast<size_t>(NetworkMessage::MAX_BODY_LENGTH - NetworkMessage::INITIAL_BUFFER_POSITION - NetworkMessage::XTEA_MULTIPLE),
-	static_cast<size_t>(std::numeric_limits<NetworkMessage::MsgSize_t>::max()),
-	static_cast<size_t>(std::numeric_limits<uint16_t>::max() - NetworkMessage::HEADER_LENGTH - NetworkMessage::CHECKSUM_LENGTH - NetworkMessage::XTEA_MULTIPLE)
-});
-static_assert(MAX_CAM_SYNC_COALESCE_PAYLOAD > 0, "MAX_CAM_SYNC_COALESCE_PAYLOAD must be positive");
-
-
 constexpr size_t MAX_KNOWN_CREATURES = 1300;
 constexpr bool camSyncKnownUnionFits(size_t targetCount, size_t knownOutsideTarget)
 {
@@ -644,7 +635,7 @@ void ProtocolGame::checkCamSync()
 
 	if (rotateDue) {
 		try {
-			rotateCam(activeCamId, nowMs);
+			rotateCam(activeCamId);
 		} catch (const std::exception& e) {
 			std::cout << "[Error - ProtocolGame::checkCamSync] " << e.what() << std::endl;
 			g_cams.emergencyDisable("Unexpected exception while rotating a cam.");
@@ -656,7 +647,7 @@ void ProtocolGame::checkCamSync()
 
 	lastCamSyncMs = nowMs;
 	try {
-		writeCamSyncSnapshot(activeCamId, static_cast<uint64_t>(nowMs));
+		captureCamSnapshot(activeCamId, static_cast<uint64_t>(nowMs), static_cast<uint8_t>(CamPacketType::Synchronize));
 	} catch (const std::exception& e) {
 		std::cout << "[Error - ProtocolGame::checkCamSync] " << e.what() << std::endl;
 		g_cams.emergencyDisable("Unexpected exception while building a cam sync snapshot.");
@@ -665,33 +656,9 @@ void ProtocolGame::checkCamSync()
 	}
 }
 
-void ProtocolGame::rotateCam(uint64_t activeCamId, int64_t fallbackNowMs)
+void ProtocolGame::rotateCam(uint64_t activeCamId)
 {
-	std::unordered_set<uint32_t> savedKnownCreatures = std::move(knownCreatureSet);
-	knownCreatureSet.clear();
-	camSyncBatch.clear();
-	camCapturePacketType = static_cast<uint8_t>(CamPacketType::Outgoing);
-
-	struct CamCaptureScopeGuard {
-		ProtocolGame* proto;
-		std::unordered_set<uint32_t>& savedKnown;
-		~CamCaptureScopeGuard() {
-			proto->camCapturePacketType = 0;
-			proto->knownCreatureSet = std::move(savedKnown);
-			proto->camSyncBatch.clear();
-		}
-	} guard{this, savedKnownCreatures};
-
-	populateCamSnapshot(savedKnownCreatures);
-
-	if (camSyncBatch.empty()) {
-		std::cout << "[Warning - ProtocolGame::rotateCam] Snapshot for player '" << player->getName()
-		          << "' produced no packets; postponing cam rotation." << std::endl;
-		camStartMs = fallbackNowMs;
-		lastCamSyncMs = fallbackNowMs;
-		return;
-	}
-
+	// Finish and Init are queued first, so the snapshot below starts the new recording
 	const CamRotateResult rotated = g_cams.rotateCam(
 		activeCamId,
 		player->getName(),
@@ -699,22 +666,26 @@ void ProtocolGame::rotateCam(uint64_t activeCamId, int64_t fallbackNowMs)
 		player->getLevel(),
 		player->getAccount(),
 		getIP(),
-		getVersion(),
-		camSyncBatch
+		getVersion()
 	);
-	if (rotated.camId != 0) {
-		camId.store(rotated.camId, std::memory_order_relaxed);
-		camStartMs = rotated.startTimeMs;
-		lastCamSyncMs = rotated.startTimeMs;
+	if (rotated.camId == 0) {
+		return;
 	}
+
+	// Set before the snapshot, so incoming packets from now on go to the new recording
+	camId.store(rotated.camId, std::memory_order_relaxed);
+	camStartMs = rotated.startTimeMs;
+	lastCamSyncMs = rotated.startTimeMs;
+	captureCamSnapshot(rotated.camId, static_cast<uint64_t>(rotated.startTimeMs), static_cast<uint8_t>(CamPacketType::Outgoing));
 }
 
-void ProtocolGame::writeCamSyncSnapshot(uint64_t activeCamId, uint64_t syncTimestampMs)
+void ProtocolGame::captureCamSnapshot(uint64_t id, uint64_t timestampMs, uint8_t packetType)
 {
 	std::unordered_set<uint32_t> savedKnownCreatures = std::move(knownCreatureSet);
 	knownCreatureSet.clear();
-	camSyncBatch.clear();
-	camCapturePacketType = static_cast<uint8_t>(CamPacketType::Synchronize);
+	camCaptureId = id;
+	camCaptureTimestampMs = timestampMs;
+	camCapturePacketType = packetType;
 
 	struct CamCaptureScopeGuard {
 		ProtocolGame* proto;
@@ -722,15 +693,10 @@ void ProtocolGame::writeCamSyncSnapshot(uint64_t activeCamId, uint64_t syncTimes
 		~CamCaptureScopeGuard() {
 			proto->camCapturePacketType = 0;
 			proto->knownCreatureSet = std::move(savedKnown);
-			proto->camSyncBatch.clear();
 		}
 	} guard{this, savedKnownCreatures};
 
 	populateCamSnapshot(savedKnownCreatures);
-
-	if (!camSyncBatch.empty()) {
-		g_cams.addSyncPackets(activeCamId, syncTimestampMs, camSyncBatch);
-	}
 }
 
 void ProtocolGame::populateCamSnapshot(const std::unordered_set<uint32_t>& savedKnownCreatures)
@@ -1042,29 +1008,8 @@ void ProtocolGame::disconnectClient(const std::string& message) const
 void ProtocolGame::writeToOutputBuffer(const NetworkMessage& msg)
 {
 	if (camCapturePacketType != 0) {
-		const size_t msgLen = msg.getLength();
-		if (msgLen == 0 || msg.isOverrun() ||
-		    static_cast<size_t>(NetworkMessage::INITIAL_BUFFER_POSITION) + msgLen > static_cast<size_t>(NETWORKMESSAGE_MAXSIZE) ||
-		    1 + msgLen > std::numeric_limits<uint16_t>::max()) {
-			return;
-		}
-
-		const uint8_t* payloadPtr = msg.getBuffer() + NetworkMessage::INITIAL_BUFFER_POSITION;
-
-		if (!camSyncBatch.empty() && (camSyncBatch.back().size() - 1) + msgLen <= MAX_CAM_SYNC_COALESCE_PAYLOAD) {
-			auto& currentPkt = camSyncBatch.back();
-			const size_t oldSize = currentPkt.size();
-			currentPkt.resize(oldSize + msgLen);
-			std::memcpy(currentPkt.data() + oldSize, payloadPtr, msgLen);
-			return;
-		}
-
-		std::vector<uint8_t> newPkt;
-		newPkt.reserve(1 + std::max<size_t>(msgLen, MAX_CAM_SYNC_COALESCE_PAYLOAD));
-		newPkt.resize(1 + msgLen);
-		newPkt[0] = camCapturePacketType;
-		std::memcpy(newPkt.data() + 1, payloadPtr, msgLen);
-		camSyncBatch.push_back(std::move(newPkt));
+		// A snapshot only for the recording: queued with one shared timestamp, not sent to the client
+		g_cams.addSnapshotPacket(camCaptureId, static_cast<CamPacketType>(camCapturePacketType), camCaptureTimestampMs, msg);
 		return;
 	}
 

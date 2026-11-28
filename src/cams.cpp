@@ -37,43 +37,29 @@ constexpr std::chrono::milliseconds CAMS_TICK_INTERVAL{100};
 // At shutdown, a cams thread that made no progress for this long is considered blocked in disk I/O.
 constexpr int64_t CAMS_JOIN_STALL_LIMIT_MS = 30 * 1000;
 
-// In-slab record: [camId u64][timestampMs u64][packetSize u16][bytes packetSize].
+// In-queue record: [camId u64][timestampMs u64][packetSize u16][bytes packetSize].
 // On disk the camId is omitted, which is CAM_DISK_RECORD_HEADER + packetSize bytes.
-constexpr size_t CAM_SLAB_RECORD_HEADER = sizeof(uint64_t) + sizeof(uint64_t) + sizeof(uint16_t);
+constexpr size_t CAM_QUEUE_RECORD_HEADER = sizeof(uint64_t) + sizeof(uint64_t) + sizeof(uint16_t);
 constexpr size_t CAM_DISK_RECORD_HEADER = sizeof(uint64_t) + sizeof(uint16_t);
-// Returned blocks stay on a free list guarded by queueLock so steady traffic does not malloc.
-constexpr size_t CAM_FREE_SLAB_LIMIT = (16 * 1024 * 1024) / CamSlab::CAPACITY;
 
-static_assert(CAM_SLAB_RECORD_HEADER + std::numeric_limits<uint16_t>::max() <= CamSlab::CAPACITY);
-static_assert(CAM_SLAB_RECORD_HEADER + 1 + static_cast<size_t>(NETWORKMESSAGE_MAXSIZE) <= CamSlab::CAPACITY);
-static_assert(CAM_FREE_SLAB_LIMIT >= 1);
+// camsMaxQueueRam range in MB. Startup reserves two queue halves of this size.
+constexpr int32_t CAMS_MIN_QUEUE_RAM_MB = 5;
+constexpr int32_t CAMS_MAX_QUEUE_RAM_MB = 2048;
+
+// camsBufferSize range in KB. Each recording reserves a buffer of this size when it starts.
+constexpr int32_t CAMS_MIN_BUFFER_SIZE_KB = 1;
+constexpr int32_t CAMS_MAX_BUFFER_SIZE_KB = 10240;
+
+// The largest record always fits in an empty queue half.
+static_assert(CAM_QUEUE_RECORD_HEADER + std::numeric_limits<uint16_t>::max() <=
+              static_cast<size_t>(CAMS_MIN_QUEUE_RAM_MB) * 1024 * 1024);
 static_assert(std::endian::native == std::endian::little, "TIBIACAM packet records are little-endian");
 
-// A zero size is a batch buffer the queue does not store. countNewSlabs and the
-// write loop must both skip those buffers or the slab count will not match.
-template <typename SizeFn>
-size_t countNewSlabs(const CamSlab* open, size_t recordCount, SizeFn&& sizeAt)
+size_t camsQueueBytesFromConfig()
 {
-	size_t used = open ? static_cast<size_t>(open->used) : CamSlab::CAPACITY;
-	size_t newSlabs = 0;
-	for (size_t i = 0; i < recordCount; ++i) {
-		const size_t recordBytes = sizeAt(i);
-		if (recordBytes == 0) {
-			continue;
-		}
-		if (used + recordBytes > CamSlab::CAPACITY) {
-			++newSlabs;
-			used = 0;
-		}
-		used += recordBytes;
-	}
-	return newSlabs;
-}
-
-bool isQueuedBatchPayload(size_t size)
-{
-	return size > 1 && size <= std::numeric_limits<uint16_t>::max() &&
-	       CAM_SLAB_RECORD_HEADER + size <= CamSlab::CAPACITY;
+	const int32_t megabytes = std::clamp<int32_t>(g_config.getNumber(ConfigManager::CAMS_MAX_QUEUE_RAM),
+	                                              CAMS_MIN_QUEUE_RAM_MB, CAMS_MAX_QUEUE_RAM_MB);
+	return static_cast<size_t>(megabytes) * 1024 * 1024;
 }
 
 // Drop retained capacity after a flush when it is well above the configured buffer.
@@ -188,6 +174,12 @@ void Cams::startup()
 			return;
 		}
 
+		queueBufferBytes = camsQueueBytesFromConfig();
+		for (CamQueueBuffer& buffer : queueBuffers) {
+			buffer.data = std::make_unique_for_overwrite<uint8_t[]>(queueBufferBytes);
+			buffer.capacity = queueBufferBytes;
+		}
+
 		applyRecordingState(g_config.getBoolean(ConfigManager::CAMS_ENABLED));
 
 		lastProgressMs.store(camsSteadyTimeMs(), std::memory_order_relaxed);
@@ -201,8 +193,15 @@ void Cams::startup()
 		std::cout << "[Error - Cams::startup] Unknown exception." << std::endl;
 	}
 
-	// start() may have failed after it marked the thread as running
-	setState(THREAD_STATE_TERMINATED);
+	{
+		std::lock_guard<std::mutex> lockClass(queueLock);
+		// start() may have failed after it marked the thread as running
+		setState(THREAD_STATE_TERMINATED);
+		// The cams thread is not running, so both halves can go
+		for (CamQueueBuffer& buffer : queueBuffers) {
+			buffer.release();
+		}
+	}
 	threadExited.store(true);
 	emergencyDisable("Cam system failed to start.");
 }
@@ -210,6 +209,11 @@ void Cams::startup()
 void Cams::onConfigReload()
 {
 	applyConfigLimits();
+
+	if (queueBufferBytes != 0 && camsQueueBytesFromConfig() != queueBufferBytes) {
+		std::cout << "[Warning - Cams::onConfigReload] camsMaxQueueRam is read only at startup. "
+		             "Restart the server to apply the new value." << std::endl;
+	}
 
 	const bool recording = g_config.getBoolean(ConfigManager::CAMS_ENABLED);
 	if (disabledUntilRestart.load()) {
@@ -231,15 +235,13 @@ void Cams::onConfigReload()
 void Cams::applyConfigLimits()
 {
 	bufferSizeLimitBytes.store(
-		static_cast<size_t>(std::max<int32_t>(1, g_config.getNumber(ConfigManager::CAMS_BUFFER_SIZE))) * 1024u,
+		static_cast<size_t>(std::clamp<int32_t>(g_config.getNumber(ConfigManager::CAMS_BUFFER_SIZE),
+		                                        CAMS_MIN_BUFFER_SIZE_KB, CAMS_MAX_BUFFER_SIZE_KB)) * 1024u,
 		std::memory_order_relaxed);
 	saveIntervalSec.store(std::max<int32_t>(1, g_config.getNumber(ConfigManager::CAMS_SAVE_INTERVAL)),
 	                      std::memory_order_relaxed);
 	maxTotalRamBytes.store(
 		static_cast<size_t>(std::max<int32_t>(10, g_config.getNumber(ConfigManager::CAMS_MAX_TOTAL_RAM))) * 1024u * 1024u,
-		std::memory_order_relaxed);
-	maxQueueRamBytes.store(
-		static_cast<size_t>(std::max<int32_t>(5, g_config.getNumber(ConfigManager::CAMS_MAX_QUEUE_RAM))) * 1024u * 1024u,
 		std::memory_order_relaxed);
 }
 
@@ -386,29 +388,17 @@ uint64_t Cams::initCam(const std::string& character, uint32_t playerId, uint32_t
 	CamInitInfo info{id, nowMs, character, playerId, playerLevel, accountId, ip, version};
 
 	std::lock_guard<std::mutex> lockClass(queueLock);
-	if (getState() == THREAD_STATE_TERMINATED || !isEnabled()) {
+	if (!canQueue()) {
 		return 0;
 	}
-	pendingCommands.push_back(CamCommand{pendingPacketCount, CamCommandType::Init, id, std::move(info)});
+	writeBuffer->commands.push_back(CamCommand{writeBuffer->packetCount, CamCommandType::Init, id, std::move(info)});
 	return id;
 }
 
 CamRotateResult Cams::rotateCam(uint64_t oldCamId, const std::string& character, uint32_t playerId,
-                                uint32_t playerLevel, uint32_t accountId, uint32_t ip, uint16_t version,
-                                const std::vector<std::vector<uint8_t>>& startPackets)
+                                uint32_t playerLevel, uint32_t accountId, uint32_t ip, uint16_t version)
 {
-	if (!isEnabled() || oldCamId == 0 || oldCamId < minActiveCamId.load(std::memory_order_relaxed) || startPackets.empty()) {
-		return {};
-	}
-
-	bool any = false;
-	for (const auto& buffer : startPackets) {
-		if (isQueuedBatchPayload(buffer.size())) {
-			any = true;
-			break;
-		}
-	}
-	if (!any) {
+	if (!isEnabled() || oldCamId == 0 || oldCamId < minActiveCamId.load(std::memory_order_relaxed)) {
 		return {};
 	}
 
@@ -416,47 +406,18 @@ CamRotateResult Cams::rotateCam(uint64_t oldCamId, const std::string& character,
 	CamInitInfo info{0, 0, character, playerId, playerLevel, accountId, ip, version};
 
 	std::lock_guard<std::mutex> lockClass(queueLock);
-	if (getState() == THREAD_STATE_TERMINATED || !isEnabled() ||
-	    oldCamId < minActiveCamId.load(std::memory_order_relaxed)) {
+	if (!canQueue() || oldCamId < minActiveCamId.load(std::memory_order_relaxed)) {
 		return {};
 	}
 
-	const size_t newSlabs = countNewSlabs(openSlab.get(), startPackets.size(), [&](size_t index) {
-		const size_t size = startPackets[index].size();
-		if (!isQueuedBatchPayload(size)) {
-			return size_t{0};
-		}
-		return CAM_SLAB_RECORD_HEADER + size;
-	});
-
-	// Reserve before taking slabs or pushing commands so an allocation failure leaves the queue untouched.
-	pendingCommands.reserve(pendingCommands.size() + 2);
-
-	std::vector<std::unique_ptr<CamSlab>> fresh;
-	if (!prepareSlabRecords(newSlabs, fresh)) {
-		return {};
-	}
-
-	// Under the lock, so startTimeMs and start-packet timestamps stay monotonic with the queue.
+	// Under the lock, so startTimeMs stays monotonic with the queue.
 	const uint64_t newCamId = nextCamId.fetch_add(1, std::memory_order_relaxed);
 	const int64_t nowMs = OTSYS_TIME();
 	info.camId = newCamId;
 	info.startTimeMs = nowMs;
 
-	pendingCommands.push_back(CamCommand{pendingPacketCount, CamCommandType::Finish, oldCamId, {}});
-	pendingCommands.push_back(CamCommand{pendingPacketCount, CamCommandType::Init, newCamId, std::move(info)});
-
-	const uint64_t startTimestampMs = static_cast<uint64_t>(nowMs);
-	for (const auto& buffer : startPackets) {
-		if (!isQueuedBatchPayload(buffer.size())) {
-			continue;
-		}
-		if (!writeSlabRecord(fresh, newCamId, startTimestampMs, buffer.data(), buffer.size(), nullptr, 0)) {
-			fresh.clear();
-			return {};
-		}
-	}
-	releaseUnusedSlabs(fresh);
+	writeBuffer->commands.push_back(CamCommand{writeBuffer->packetCount, CamCommandType::Finish, oldCamId, {}});
+	writeBuffer->commands.push_back(CamCommand{writeBuffer->packetCount, CamCommandType::Init, newCamId, std::move(info)});
 	return {newCamId, nowMs};
 }
 
@@ -470,7 +431,7 @@ void Cams::cancelCam(uint64_t id)
 	if (getState() == THREAD_STATE_TERMINATED || disabledUntilRestart.load(std::memory_order_relaxed)) {
 		return;
 	}
-	pendingCommands.push_back(CamCommand{pendingPacketCount, CamCommandType::Cancel, id, {}});
+	writeBuffer->commands.push_back(CamCommand{writeBuffer->packetCount, CamCommandType::Cancel, id, {}});
 }
 
 void Cams::finishCam(uint64_t id)
@@ -485,7 +446,7 @@ void Cams::finishCam(uint64_t id)
 	    id < minActiveCamId.load(std::memory_order_relaxed)) {
 		return;
 	}
-	pendingCommands.push_back(CamCommand{pendingPacketCount, CamCommandType::Finish, id, {}});
+	writeBuffer->commands.push_back(CamCommand{writeBuffer->packetCount, CamCommandType::Finish, id, {}});
 }
 
 void Cams::addOutgoingPacket(uint64_t id, const NetworkMessage& msg)
@@ -498,14 +459,19 @@ void Cams::addCustomDataPacket(uint64_t id, const NetworkMessage& msg)
 	addMessagePacket(id, CamPacketType::CustomData, msg);
 }
 
-void Cams::addMessagePacket(uint64_t id, CamPacketType type, const NetworkMessage& msg)
+void Cams::addSnapshotPacket(uint64_t id, CamPacketType type, uint64_t timestampMs, const NetworkMessage& msg)
+{
+	addMessagePacket(id, type, msg, timestampMs);
+}
+
+void Cams::addMessagePacket(uint64_t id, CamPacketType type, const NetworkMessage& msg, uint64_t timestampMs)
 {
 	const size_t length = msg.getLength();
 	if (static_cast<size_t>(NetworkMessage::INITIAL_BUFFER_POSITION) + length > static_cast<size_t>(NETWORKMESSAGE_MAXSIZE)) {
 		return;
 	}
 
-	addPacket(id, type, msg.getBuffer() + NetworkMessage::INITIAL_BUFFER_POSITION, length);
+	addPacket(id, type, msg.getBuffer() + NetworkMessage::INITIAL_BUFFER_POSITION, length, timestampMs);
 }
 
 void Cams::addIncomingPacket(uint64_t id, const NetworkMessage& msg, uint16_t bufferStartPosition, uint16_t length)
@@ -518,7 +484,7 @@ void Cams::addIncomingPacket(uint64_t id, const NetworkMessage& msg, uint16_t bu
 	addPacket(id, CamPacketType::Incoming, msg.getBuffer() + bufferStartPosition, length);
 }
 
-void Cams::addPacket(uint64_t id, CamPacketType type, const uint8_t* payload, size_t length)
+void Cams::addPacket(uint64_t id, CamPacketType type, const uint8_t* payload, size_t length, uint64_t timestampMs)
 {
 	if (!isEnabled() || id < minActiveCamId.load(std::memory_order_relaxed)) {
 		return;
@@ -528,239 +494,54 @@ void Cams::addPacket(uint64_t id, CamPacketType type, const uint8_t* payload, si
 		return;
 	}
 
-	const size_t recordBytes = CAM_SLAB_RECORD_HEADER + 1 + length;
-	if (recordBytes > CamSlab::CAPACITY) {
-		return;
-	}
-
 	std::lock_guard<std::mutex> lockClass(queueLock);
-	if (id < minActiveCamId.load(std::memory_order_relaxed)) {
+	if (!canQueue() || id < minActiveCamId.load(std::memory_order_relaxed)) {
 		return;
 	}
 
-	const size_t newSlabs = countNewSlabs(openSlab.get(), 1, [&](size_t) { return recordBytes; });
-	std::vector<std::unique_ptr<CamSlab>> fresh;
-	if (!prepareSlabRecords(newSlabs, fresh)) {
-		return;
+	// Under the lock, so timestamps stay in queue order. Snapshot packets keep the time the caller chose.
+	if (timestampMs == 0) {
+		timestampMs = static_cast<uint64_t>(OTSYS_TIME());
 	}
-
-	// Under the lock, so timestamps stay in queue order.
-	const uint64_t nowMs = static_cast<uint64_t>(OTSYS_TIME());
-	const uint8_t typeByte = static_cast<uint8_t>(type);
-	if (!writeSlabRecord(fresh, id, nowMs, &typeByte, 1, payload, length)) {
-		fresh.clear();
-		return;
-	}
-	releaseUnusedSlabs(fresh);
+	appendRecord(id, timestampMs, static_cast<uint8_t>(type), payload, length);
 }
 
-void Cams::addSyncPackets(uint64_t id, uint64_t timestampMs, const std::vector<std::vector<uint8_t>>& packets)
+bool Cams::canQueue() const
 {
-	if (!isEnabled() || id == 0 || id < minActiveCamId.load(std::memory_order_relaxed) || packets.empty()) {
-		return;
-	}
-
-	bool any = false;
-	for (const auto& buffer : packets) {
-		if (isQueuedBatchPayload(buffer.size())) {
-			any = true;
-			break;
-		}
-	}
-	if (!any) {
-		return;
-	}
-
-	std::lock_guard<std::mutex> lockClass(queueLock);
-	if (id < minActiveCamId.load(std::memory_order_relaxed)) {
-		return;
-	}
-
-	// One timestamp for the whole batch. The player groups 0x03 records by equal time.
-	const size_t newSlabs = countNewSlabs(openSlab.get(), packets.size(), [&](size_t index) {
-		const size_t size = packets[index].size();
-		if (!isQueuedBatchPayload(size)) {
-			return size_t{0};
-		}
-		return CAM_SLAB_RECORD_HEADER + size;
-	});
-
-	std::vector<std::unique_ptr<CamSlab>> fresh;
-	if (!prepareSlabRecords(newSlabs, fresh)) {
-		return;
-	}
-
-	for (const auto& buffer : packets) {
-		if (!isQueuedBatchPayload(buffer.size())) {
-			continue;
-		}
-		if (!writeSlabRecord(fresh, id, timestampMs, buffer.data(), buffer.size(), nullptr, 0)) {
-			fresh.clear();
-			return;
-		}
-	}
-	releaseUnusedSlabs(fresh);
+	return getState() != THREAD_STATE_TERMINATED && isEnabled();
 }
 
-std::unique_ptr<CamSlab> Cams::takeFreeSlab()
+bool Cams::hasQueueSpace(size_t bytes) const
 {
-	if (!freeSlabs.empty()) {
-		std::unique_ptr<CamSlab> slab = std::move(freeSlabs.back());
-		freeSlabs.pop_back();
-		slab->used = 0;
-		slab->packetCount = 0;
-		return slab;
-	}
-
-	if (freeSlabs.capacity() < CAM_FREE_SLAB_LIMIT) {
-		freeSlabs.reserve(CAM_FREE_SLAB_LIMIT);
-	}
-	return std::make_unique<CamSlab>();
+	return writeBuffer->capacity - writeBuffer->used >= bytes;
 }
 
-bool Cams::prepareSlabRecords(size_t newSlabs, std::vector<std::unique_ptr<CamSlab>>& fresh)
+void Cams::appendRecord(uint64_t camId, uint64_t timestampMs, uint8_t type, const uint8_t* payload, size_t length)
 {
-	if (getState() == THREAD_STATE_TERMINATED || !isEnabled()) {
-		return false;
-	}
-	if (newSlabs == 0) {
-		return true;
-	}
-
-	// Reserve before taking blocks. A throw here does not change the queue.
-	if (freeSlabs.capacity() < CAM_FREE_SLAB_LIMIT) {
-		freeSlabs.reserve(CAM_FREE_SLAB_LIMIT);
-	}
-	pendingSlabs.reserve(pendingSlabs.size() + newSlabs);
-	fresh.reserve(newSlabs);
-	for (size_t i = 0; i < newSlabs; ++i) {
-		fresh.push_back(takeFreeSlab());
+	const size_t recordBytes = CAM_QUEUE_RECORD_HEADER + 1 + length;
+	if (!hasQueueSpace(recordBytes)) {
+		queueFull();
+		return;
 	}
 
-	if (!reserveQueueBytes(newSlabs * CamSlab::CAPACITY)) {
-		// Emergency already dropped the queue. These blocks were not linked into it.
-		fresh.clear();
-		return false;
-	}
-	return true;
-}
-
-bool Cams::writeSlabRecord(std::vector<std::unique_ptr<CamSlab>>& fresh, uint64_t camId, uint64_t timestampMs,
-                           const uint8_t* prefix, size_t prefixLen, const uint8_t* payload, size_t payloadLen)
-{
-	if (prefixLen > std::numeric_limits<uint16_t>::max() ||
-	    payloadLen > std::numeric_limits<uint16_t>::max() - prefixLen) {
-		emergencyDisable("Cam packet does not fit in a queue slab.");
-		freePendingQueues();
-		return false;
-	}
-
-	const size_t dataSize = prefixLen + payloadLen;
-	const size_t recordBytes = CAM_SLAB_RECORD_HEADER + dataSize;
-	if (dataSize == 0 || recordBytes > CamSlab::CAPACITY) {
-		emergencyDisable("Cam packet does not fit in a queue slab.");
-		freePendingQueues();
-		return false;
-	}
-
-	// The block is chosen before any byte is published. used/packetCount move only
-	// after both the header and the payload are in place.
-	if (!openSlab || static_cast<size_t>(openSlab->used) + recordBytes > CamSlab::CAPACITY) {
-		if (fresh.empty()) {
-			emergencyDisable("Cam queue ran out of slab space while copying a packet.");
-			freePendingQueues();
-			return false;
-		}
-		if (openSlab) {
-			pendingSlabs.push_back(std::move(openSlab));
-		}
-		openSlab = std::move(fresh.back());
-		fresh.pop_back();
-	}
-
-	uint8_t* const dst = openSlab->data.get() + openSlab->used;
+	CamQueueBuffer& buffer = *writeBuffer;
+	uint8_t* const dst = buffer.data.get() + buffer.used;
+	const uint16_t packetSize = static_cast<uint16_t>(1 + length);
 	std::memcpy(dst, &camId, sizeof(camId));
 	std::memcpy(dst + sizeof(uint64_t), &timestampMs, sizeof(timestampMs));
-	const uint16_t packetSize = static_cast<uint16_t>(dataSize);
 	std::memcpy(dst + sizeof(uint64_t) * 2, &packetSize, sizeof(packetSize));
-	if (prefixLen != 0) {
-		std::memcpy(dst + CAM_SLAB_RECORD_HEADER, prefix, prefixLen);
-	}
-	if (payloadLen != 0) {
-		std::memcpy(dst + CAM_SLAB_RECORD_HEADER + prefixLen, payload, payloadLen);
-	}
+	dst[CAM_QUEUE_RECORD_HEADER] = type;
+	std::memcpy(dst + CAM_QUEUE_RECORD_HEADER + 1, payload, length);
 
-	openSlab->used = static_cast<uint32_t>(static_cast<size_t>(openSlab->used) + recordBytes);
-	openSlab->packetCount += 1;
-	pendingPacketCount += 1;
-	return true;
+	buffer.used += recordBytes;
+	buffer.packetCount += 1;
 }
 
-void Cams::releaseUnusedSlabs(std::vector<std::unique_ptr<CamSlab>>& fresh)
+void Cams::queueFull()
 {
-	while (!fresh.empty()) {
-		if (pendingPacketsBytes >= CamSlab::CAPACITY) {
-			pendingPacketsBytes -= CamSlab::CAPACITY;
-		}
-		std::unique_ptr<CamSlab> slab = std::move(fresh.back());
-		fresh.pop_back();
-		if (!slab) {
-			continue;
-		}
-		slab->used = 0;
-		slab->packetCount = 0;
-		if (freeSlabs.size() < CAM_FREE_SLAB_LIMIT && freeSlabs.size() < freeSlabs.capacity()) {
-			freeSlabs.push_back(std::move(slab));
-		}
-	}
-}
-
-bool Cams::reserveQueueBytes(size_t bytes)
-{
-	if (getState() == THREAD_STATE_TERMINATED || !isEnabled()) {
-		return false;
-	}
-
-	const size_t limit = maxQueueRamBytes.load(std::memory_order_relaxed);
-	if (bytes > limit || pendingPacketsBytes > limit - bytes) {
-		emergencyDisable("Cam queue memory limit exceeded (disk thread hung or storage unresponsive).");
-		// The cams thread may be blocked in disk I/O, so the queue is released here
-		freePendingQueues();
-		return false;
-	}
-
-	pendingPacketsBytes += bytes;
-	return true;
-}
-
-void Cams::freePendingQueues()
-{
-	std::vector<std::unique_ptr<CamSlab>>().swap(pendingSlabs);
-	openSlab.reset();
-	std::vector<std::unique_ptr<CamSlab>>().swap(freeSlabs);
-	std::vector<CamCommand>().swap(pendingCommands);
-	pendingPacketCount = 0;
-	pendingPacketsBytes = 0;
-}
-
-void Cams::recycleProcessedSlab(std::unique_ptr<CamSlab> slab)
-{
-	if (!slab) {
-		return;
-	}
-
-	slab->used = 0;
-	slab->packetCount = 0;
-	{
-		std::lock_guard<std::mutex> lockClass(queueLock);
-		if (freeSlabs.capacity() < CAM_FREE_SLAB_LIMIT) {
-			freeSlabs.reserve(CAM_FREE_SLAB_LIMIT);
-		}
-		if (freeSlabs.size() < CAM_FREE_SLAB_LIMIT && freeSlabs.size() < freeSlabs.capacity()) {
-			freeSlabs.push_back(std::move(slab));
-		}
-	}
-	slab.reset();
+	emergencyDisable("Cam queue memory limit exceeded (disk thread hung or storage unresponsive).");
+	// The cams thread may be blocked in disk I/O. It never touches the write half, so it is freed here.
+	writeBuffer->release();
 }
 
 void Cams::threadMain()
@@ -780,22 +561,23 @@ void Cams::threadMain()
 	{
 		std::lock_guard<std::mutex> lockClass(queueLock);
 		setState(THREAD_STATE_TERMINATED);
-		freePendingQueues();
+		// This thread is done with its half too, so both halves go
+		for (CamQueueBuffer& buffer : queueBuffers) {
+			buffer.release();
+		}
 	}
 	threadExited.store(true);
 }
 
 void Cams::recordLoop()
 {
-	std::vector<std::unique_ptr<CamSlab>> localSlabs;
-	std::unique_ptr<CamSlab> localOpen;
-	std::vector<CamCommand> localCommands;
+	// The half this thread owns between two swaps. It is empty whenever the thread waits.
+	CamQueueBuffer* readBuffer = &queueBuffers[1];
 	size_t totalCamsBufferedBytes = 0;
 
 	while (true) {
 		bool lastIteration = false;
 		uint64_t minActiveId = 0;
-		size_t numPackets = 0;
 		{
 			std::unique_lock<std::mutex> lock(queueLock);
 			// Only shutdown() wakes this thread up. Everything else is picked up on the next tick.
@@ -804,17 +586,10 @@ void Cams::recordLoop()
 			});
 
 			lastIteration = (getState() == THREAD_STATE_TERMINATED);
-			// Read together with the handoff: a cam below this id got its last packets in this batch
+			// Read together with the swap: a cam below this id got its last packets in this batch
 			minActiveId = minActiveCamId.load(std::memory_order_relaxed);
-			localSlabs.swap(pendingSlabs);
-			if (openSlab && openSlab->packetCount > 0) {
-				localOpen = std::move(openSlab);
-			}
-			localCommands.swap(pendingCommands);
-			numPackets = pendingPacketCount;
-			pendingPacketCount = 0;
-			// Slabs just handed off are no longer queued. An empty open slab stays charged.
-			pendingPacketsBytes = openSlab ? CamSlab::CAPACITY : 0;
+			// Producers continue in the half this thread emptied in the previous iteration
+			std::swap(writeBuffer, readBuffer);
 		}
 		lastProgressMs.store(camsSteadyTimeMs(), std::memory_order_relaxed);
 
@@ -823,9 +598,9 @@ void Cams::recordLoop()
 			return;
 		}
 
-		const size_t numCommands = localCommands.size();
+		std::vector<CamCommand>& commands = readBuffer->commands;
+		const size_t numCommands = commands.size();
 		size_t cmdIdx = 0;
-		size_t pktIdx = 0;
 
 		auto applyCommand = [&](CamCommand& cmd) {
 			switch (cmd.type) {
@@ -873,83 +648,57 @@ void Cams::recordLoop()
 			}
 		};
 
-		auto consumeSlab = [&](CamSlab& slab) -> bool {
-			if (!slab.data || slab.used > CamSlab::CAPACITY) {
-				emergencyDisable("Cam queue slab is unusable.");
-				return false;
+		// Read once: producers keep updating the header of the other half, which may share a cache line with this one
+		const uint8_t* const data = readBuffer->data.get();
+		const size_t used = readBuffer->used;
+		const size_t packetCount = readBuffer->packetCount;
+		size_t offset = 0;
+		for (size_t pktIdx = 0; pktIdx < packetCount; ++pktIdx) {
+			while (cmdIdx < numCommands && commands[cmdIdx].afterPacketIndex <= pktIdx) {
+				applyCommand(commands[cmdIdx++]);
 			}
 
-			const uint8_t* data = slab.data.get();
-			size_t offset = 0;
-			for (uint32_t n = 0; n < slab.packetCount; ++n) {
-				while (cmdIdx < numCommands && localCommands[cmdIdx].afterPacketIndex <= pktIdx) {
-					applyCommand(localCommands[cmdIdx++]);
-				}
+			// Only appendRecord() writes these bytes, so a failed check means corrupted memory
+			if (used - offset < CAM_QUEUE_RECORD_HEADER) {
+				emergencyDisable("Cam queue buffer is corrupted.");
+				return;
+			}
 
-				if (offset > slab.used || slab.used - offset < CAM_SLAB_RECORD_HEADER) {
-					emergencyDisable("Cam queue slab contains a truncated packet.");
-					return false;
-				}
+			uint64_t camId = 0;
+			uint64_t timestampMs = 0;
+			uint16_t packetSize = 0;
+			std::memcpy(&camId, data + offset, sizeof(camId));
+			std::memcpy(&timestampMs, data + offset + sizeof(uint64_t), sizeof(timestampMs));
+			std::memcpy(&packetSize, data + offset + sizeof(uint64_t) * 2, sizeof(packetSize));
 
-				uint64_t camId = 0;
-				uint64_t timestampMs = 0;
-				uint16_t packetSize = 0;
-				std::memcpy(&camId, data + offset, sizeof(camId));
-				std::memcpy(&timestampMs, data + offset + sizeof(uint64_t), sizeof(timestampMs));
-				std::memcpy(&packetSize, data + offset + sizeof(uint64_t) * 2, sizeof(packetSize));
+			const size_t recordBytes = CAM_QUEUE_RECORD_HEADER + static_cast<size_t>(packetSize);
+			if (packetSize == 0 || used - offset < recordBytes) {
+				emergencyDisable("Cam queue buffer is corrupted.");
+				return;
+			}
 
-				const size_t recordBytes = CAM_SLAB_RECORD_HEADER + static_cast<size_t>(packetSize);
-				if (packetSize == 0 || slab.used - offset < recordBytes) {
-					emergencyDisable("Cam queue slab contains a truncated packet.");
-					return false;
-				}
-
+			auto it = camsMap.find(camId);
+			if (it != camsMap.end() && !it->second.finished) {
 				// timestampMs through the payload is the on-disk record.
-				const uint8_t* disk = data + offset + sizeof(uint64_t);
+				const char* disk = reinterpret_cast<const char*>(data + offset + sizeof(uint64_t));
 				const size_t diskLen = CAM_DISK_RECORD_HEADER + static_cast<size_t>(packetSize);
-				auto it = camsMap.find(camId);
-				if (it != camsMap.end() && !it->second.finished) {
-					CamData& cam = it->second;
-					cam.fileBytes.insert(cam.fileBytes.end(),
-					                     reinterpret_cast<const char*>(disk),
-					                     reinterpret_cast<const char*>(disk) + diskLen);
-					totalCamsBufferedBytes += diskLen;
-					cam.lastPacketSec = std::max<int64_t>(cam.lastPacketSec, static_cast<int64_t>(timestampMs / 1000));
-				}
+				CamData& cam = it->second;
+				cam.fileBytes.insert(cam.fileBytes.end(), disk, disk + diskLen);
+				totalCamsBufferedBytes += diskLen;
+				cam.lastPacketSec = std::max<int64_t>(cam.lastPacketSec, static_cast<int64_t>(timestampMs / 1000));
+			}
 
-				offset += recordBytes;
-				++pktIdx;
-			}
-			return true;
-		};
-
-		for (auto& slab : localSlabs) {
-			if (!slab) {
-				emergencyDisable("Cam queue slab is missing.");
-				return;
-			}
-			if (!consumeSlab(*slab)) {
-				return;
-			}
-			// Drop the block once its bytes live in the session buffers.
-			recycleProcessedSlab(std::move(slab));
+			offset += recordBytes;
 		}
-		if (localOpen) {
-			if (!consumeSlab(*localOpen)) {
-				return;
-			}
-			recycleProcessedSlab(std::move(localOpen));
-		}
-		localSlabs.clear();
-		if (pktIdx != numPackets) {
-			emergencyDisable("Cam queue packet count does not match the slabs just consumed.");
+		if (offset != used) {
+			emergencyDisable("Cam queue buffer is corrupted.");
 			return;
 		}
-		while (cmdIdx < numCommands && localCommands[cmdIdx].afterPacketIndex <= pktIdx) {
-			applyCommand(localCommands[cmdIdx++]);
+		// Commands queued after the last packet of this half
+		while (cmdIdx < numCommands) {
+			applyCommand(commands[cmdIdx++]);
 		}
-
-		localCommands.clear();
+		readBuffer->clear();
 
 		const size_t maxTotalRam = maxTotalRamBytes.load(std::memory_order_relaxed);
 		if (totalCamsBufferedBytes > maxTotalRam) {

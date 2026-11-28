@@ -1,3 +1,4 @@
+use super::filter::{self, ViewerMode};
 use super::parser::{ParsedCam, CAM_PACKET_OUTGOING};
 use chrono::{DateTime, TimeZone, Utc};
 use std::sync::Arc;
@@ -11,11 +12,18 @@ pub struct PlaybackSession {
     pub offset_start_ms: u64,
     pub playback_limit_ms: u64,
     pub is_finished: bool,
+    /// Decides which shared cam packets this viewer is sent.
+    pub viewer_mode: ViewerMode,
     last_tick: Instant,
 }
 
 impl PlaybackSession {
-    pub fn new(cam: Arc<ParsedCam>, offset_start_sec: i32, offset_end_sec: i32) -> Self {
+    pub fn new(
+        cam: Arc<ParsedCam>,
+        offset_start_sec: i32,
+        offset_end_sec: i32,
+        viewer_mode: ViewerMode,
+    ) -> Self {
         let offset_start_ms = (offset_start_sec.max(0) as u64) * 1000;
         let offset_end_ms = (offset_end_sec.max(0) as u64) * 1000;
 
@@ -30,6 +38,7 @@ impl PlaybackSession {
             offset_start_ms,
             playback_limit_ms,
             is_finished: false,
+            viewer_mode,
             last_tick: Instant::now(),
         };
 
@@ -65,7 +74,7 @@ impl PlaybackSession {
         if let Some(snapshot) = best_snapshot {
             for &idx in &snapshot.packet_indices {
                 if let Some(pkt) = self.cam.packets.get(idx) {
-                    if !pkt.payload.is_empty() {
+                    if self.should_send(&pkt.payload) {
                         burst.push(pkt.payload.clone());
                     }
                 }
@@ -83,7 +92,7 @@ impl PlaybackSession {
             if pkt.rel_ms >= self.virtual_time_ms {
                 break;
             }
-            if pkt.direction == CAM_PACKET_OUTGOING && !pkt.payload.is_empty() {
+            if pkt.direction == CAM_PACKET_OUTGOING && self.should_send(&pkt.payload) {
                 burst.push(pkt.payload.clone());
             }
             self.current_packet_index += 1;
@@ -121,7 +130,7 @@ impl PlaybackSession {
             }
 
             // Only stream 0x01 game packets in regular playback
-            if pkt.direction == CAM_PACKET_OUTGOING && !pkt.payload.is_empty() {
+            if pkt.direction == CAM_PACKET_OUTGOING && self.should_send(&pkt.payload) {
                 packets_to_send.push(pkt.payload.clone());
             }
 
@@ -134,6 +143,11 @@ impl PlaybackSession {
         }
 
         (packets_to_send, false)
+    }
+
+    /// Non-empty and allowed for this viewer. The shared cam keeps every packet.
+    fn should_send(&self, payload: &[u8]) -> bool {
+        !payload.is_empty() && filter::is_visible(payload, self.viewer_mode)
     }
 
     pub fn set_speed(&mut self, speed: f64) {
@@ -282,7 +296,7 @@ mod tests {
     #[test]
     fn session_status_uses_offsets_and_server_local_time() {
         let first = utc_ms(2026, 11, 9, 14, 3, 30);
-        let mut session = PlaybackSession::new(test_cam(first, 100_000), 30, 10);
+        let mut session = PlaybackSession::new(test_cam(first, 100_000), 30, 10, ViewerMode::Owner);
         session.virtual_time_ms = 45_000;
         session.speed = 2.0;
 
@@ -296,13 +310,13 @@ mod tests {
             format!("{wall} 00:00:15/00:01:00 Speed: 2x")
         );
 
-        let trimmed_end = PlaybackSession::new(test_cam(first, 100_000), 0, 10);
+        let trimmed_end = PlaybackSession::new(test_cam(first, 100_000), 0, 10, ViewerMode::Owner);
         assert!(trimmed_end.status_line().contains("00:00:00/00:01:30 Speed: 1x"));
     }
 
     #[test]
     fn visible_duration_hides_start_and_end_offsets() {
-        let session = PlaybackSession::new(test_cam(0, 100_000), 30, 10);
+        let session = PlaybackSession::new(test_cam(0, 100_000), 30, 10, ViewerMode::Owner);
         assert_eq!(session.visible_duration_ms(), 60_000);
         assert_eq!(session.visible_duration_label(), "00:01:00");
     }
@@ -346,7 +360,7 @@ mod tests {
                 packet_indices: vec![1, 2],
             }],
         );
-        let mut session = PlaybackSession::new(cam, 0, 0);
+        let mut session = PlaybackSession::new(cam, 0, 0, ViewerMode::Owner);
 
         let burst = session.seek_to(6_000);
 
@@ -371,7 +385,7 @@ mod tests {
                 packet_indices: vec![1],
             }],
         );
-        let mut session = PlaybackSession::new(cam, 0, 0);
+        let mut session = PlaybackSession::new(cam, 0, 0, ViewerMode::Owner);
 
         let burst = session.seek_to(0);
 
@@ -395,12 +409,55 @@ mod tests {
                 packet_indices: vec![5],
             }],
         );
-        let mut session = PlaybackSession::new(cam, 0, 0);
+        let mut session = PlaybackSession::new(cam, 0, 0, ViewerMode::Owner);
 
         let burst = session.seek_to(3_000);
 
         assert_eq!(burst, vec![b"login".to_vec(), b"early".to_vec()]);
         assert_eq!(session.current_packet_index, 4);
         assert!(burst.iter().all(|payload| payload != b"snap"));
+    }
+
+    #[test]
+    fn viewers_of_one_shared_cam_get_packets_filtered_by_their_mode() {
+        // 0xAA channel message from "Bo" (type 7, channel 5), 0x96 text window, 0xC8 outfit window
+        let channel_say = [0xAA, 1, 0, 0, 0, 2, 0, b'B', b'o', 10, 0, 7, 5, 0, 1, 0, b'x'];
+        let cam = seek_cam(
+            vec![
+                packet(0, CAM_PACKET_OUTGOING, b"\x0Alogin"),
+                packet(1_000, CAM_PACKET_SYNCHRONIZE, &[0xC8, 1]),
+                packet(1_000, CAM_PACKET_SYNCHRONIZE, b"\x64map"),
+                packet(1_500, CAM_PACKET_OUTGOING, &channel_say),
+                packet(2_000, CAM_PACKET_OUTGOING, &[0x96, 1]),
+                packet(2_500, CAM_PACKET_OUTGOING, b"\x6Dmove"),
+                packet(9_000, CAM_PACKET_OUTGOING, b"\x6Dlater"),
+            ],
+            vec![SyncSnapshot {
+                rel_ms: 1_000,
+                packet_indices: vec![1, 2],
+            }],
+        );
+
+        let burst_for = |mode| PlaybackSession::new(Arc::clone(&cam), 0, 0, mode).seek_to(3_000);
+
+        assert_eq!(
+            burst_for(ViewerMode::Public),
+            vec![b"\x64map".to_vec(), b"\x6Dmove".to_vec()]
+        );
+        assert_eq!(
+            burst_for(ViewerMode::Owner),
+            vec![b"\x64map".to_vec(), channel_say.to_vec(), b"\x6Dmove".to_vec()]
+        );
+        assert_eq!(
+            burst_for(ViewerMode::AccessCode),
+            vec![
+                b"\x64map".to_vec(),
+                channel_say.to_vec(),
+                vec![0x96, 1],
+                b"\x6Dmove".to_vec()
+            ]
+        );
+        // The shared cam itself is untouched.
+        assert_eq!(cam.packets.len(), 7);
     }
 }

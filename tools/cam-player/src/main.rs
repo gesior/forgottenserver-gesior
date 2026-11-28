@@ -4,6 +4,7 @@ mod crypto;
 mod db;
 mod protocol;
 
+use cam::filter::ViewerMode;
 use cam::loader::CamLoader;
 use cam::session::PlaybackSession;
 use config::Config;
@@ -15,9 +16,7 @@ use protocol::handshake::ChallengePacket;
 use protocol::login::LoginParser;
 use protocol::messages::{MessageBuilder, MESSAGE_STATUS_CONSOLE_BLUE, MESSAGE_STATUS_SMALL};
 
-use byteorder::{LittleEndian, ReadBytesExt};
 use sqlx::mysql::MySqlPoolOptions;
-use std::io::Cursor;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::net::tcp::OwnedWriteHalf;
@@ -250,18 +249,27 @@ async fn handle_client(
 
     // 4. Access code works for every cam. A public cam also plays with no password.
     //    A private cam needs the access code or the owning account's password.
+    //    The way in also sets what the viewer is shown: access code > owner's account > public.
     let by_access_code = !cam.access_code.is_empty() && cam.access_code == login_info.password;
-    if cam.public == 0 && !by_access_code {
-        let by_account = repo
-            .verify_account_access(&login_info.account, &login_info.password, cam.account_id)
-            .await?;
-        if !by_account {
+    let viewer_mode = if by_access_code {
+        ViewerMode::AccessCode
+    } else {
+        let by_account = !login_info.account.is_empty()
+            && repo
+                .verify_account_access(&login_info.account, &login_info.password, cam.account_id)
+                .await?;
+        if by_account {
+            ViewerMode::Owner
+        } else if cam.public != 0 {
+            ViewerMode::Public
+        } else {
             println!("[CamPlayer] Unauthorized access attempt to private cam #{} by account '{}'", cam.id, login_info.account);
             let err_pkt = MessageBuilder::error_message("This recording is private or login credentials are invalid.");
             let _ = PacketFramer::send_packet(&mut writer, &err_pkt, &login_info.round_keys).await;
             return Ok(());
         }
-    }
+    };
+    println!("[CamPlayer] Cam #{} viewer mode: {:?}", cam.id, viewer_mode);
 
     let _permit = match slots.try_acquire(by_access_code) {
         Some(permit) => permit,
@@ -295,7 +303,7 @@ async fn handle_client(
     );
 
     // 6. Initialize Playback Session
-    let mut session = PlaybackSession::new(parsed_cam, cam.offset_start, cam.offset_end);
+    let mut session = PlaybackSession::new(parsed_cam, cam.offset_start, cam.offset_end, viewer_mode);
 
     // Fast-seek to initial offset_start
     let init_packets = session.seek_to(session.offset_start_ms);
@@ -404,19 +412,11 @@ async fn handle_client(
                                 PacketFramer::send_packet(&mut writer, &pong, &login_info.round_keys).await?;
                             }
                             0x96 => {
-                                // Say packet: [0x96] [type: u8] [len: u16] [text]
-                                if data.len() >= 4 {
-                                    let mut cur = Cursor::new(&data[2..4]);
-                                    if let Ok(text_len) = cur.read_u16::<LittleEndian>() {
-                                        let text_len = text_len as usize;
-                                        if 4 + text_len <= data.len() {
-                                            let text = String::from_utf8_lossy(&data[4..4 + text_len]).to_lowercase();
-                                            let reloads_world = command_reloads_world(&text);
-                                            handle_chat_command(&text, &mut session, &mut writer, &login_info.round_keys).await?;
-                                            if login_notice_pending && reloads_world {
-                                                login_notice_at = Instant::now() + LOGIN_NOTICE_DELAY;
-                                            }
-                                        }
+                                if let Some(text) = parse_say_text(&data) {
+                                    let reloads_world = command_reloads_world(&text);
+                                    handle_chat_command(&text, &mut session, &mut writer, &login_info.round_keys).await?;
+                                    if login_notice_pending && reloads_world {
+                                        login_notice_at = Instant::now() + LOGIN_NOTICE_DELAY;
                                     }
                                 }
                             }
@@ -575,6 +575,38 @@ async fn send_game_packets(
         PacketFramer::send_packet(writer, &coalesce_buffer, round_keys).await?;
     }
     Ok(())
+}
+
+/// Extracts the lowercased text of a say packet (opcode 0x96), the same way the server's
+/// ProtocolGame::parseSay reads it:
+/// [0x96] [type: u8] [receiver: string, private types] / [channelId: u16, channel types] [text: string]
+/// Commands typed in a chat channel (opened by a seek) or in a private tab must work too.
+fn parse_say_text(data: &[u8]) -> Option<String> {
+    const TALKTYPE_PRIVATE_TO: u8 = 5;
+    const TALKTYPE_CHANNEL_Y: u8 = 7;
+    const TALKTYPE_CHANNEL_R1: u8 = 14;
+    const TALKTYPE_PRIVATE_RED_TO: u8 = 16;
+
+    fn read_u16(data: &[u8], pos: usize) -> Option<usize> {
+        let bytes = data.get(pos..pos + 2)?;
+        Some(u16::from_le_bytes([bytes[0], bytes[1]]) as usize)
+    }
+
+    let talk_type = *data.get(1)?;
+    let mut pos = 2;
+    match talk_type {
+        TALKTYPE_PRIVATE_TO | TALKTYPE_PRIVATE_RED_TO => {
+            let receiver_len = read_u16(data, pos)?;
+            pos += 2 + receiver_len;
+        }
+        TALKTYPE_CHANNEL_Y | TALKTYPE_CHANNEL_R1 => pos += 2,
+        _ => {}
+    }
+
+    let text_len = read_u16(data, pos)?;
+    pos += 2;
+    let text = data.get(pos..pos + text_len)?;
+    Some(String::from_utf8_lossy(text).to_lowercase())
 }
 
 fn command_reloads_world(text: &str) -> bool {

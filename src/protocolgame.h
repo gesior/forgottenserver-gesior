@@ -330,8 +330,8 @@ class ProtocolGame final : public Protocol
 		bool canViewerSeeChannel(uint16_t channelId) const;
 
 		void checkCamSync();
-		void rotateCam(uint64_t activeCamId, int64_t fallbackNowMs);
-		void writeCamSyncSnapshot(uint64_t activeCamId, uint64_t syncTimestampMs);
+		void rotateCam(uint64_t activeCamId);
+		void captureCamSnapshot(uint64_t id, uint64_t timestampMs, uint8_t packetType);
 		void populateCamSnapshot(const std::unordered_set<uint32_t>& savedKnownCreatures);
 		void syncCamKnownCreatures(const std::unordered_set<uint32_t>& targetKnownSet);
 		void prepareCamSyncTileOnPlayerPos(const Tile* tile, const Position& playerPos);
@@ -383,9 +383,11 @@ class ProtocolGame final : public Protocol
 		bool isReleased = false;
 
 		std::atomic<uint64_t> camId{0};
-		std::vector<std::vector<uint8_t>> camSyncBatch;
 		int64_t camStartMs = 0;
 		int64_t lastCamSyncMs = 0;
+		// While a snapshot is captured, writeToOutputBuffer() queues messages to this cam instead of sending them
+		uint64_t camCaptureId = 0;
+		uint64_t camCaptureTimestampMs = 0;
 		uint8_t camCapturePacketType = 0;
 };
 

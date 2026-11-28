@@ -12,6 +12,8 @@ Cam Mover and Cam Player are optional. The root `docker-compose.yaml` starts onl
 
 **Limits.** The total buffer over `camsMaxTotalRam`, a stuck queue over `camsMaxQueueRam`, or a failed disk write emergency-disables recording until the server restarts. A config reload cannot turn it back on, and the recordings still held in RAM are dropped, not written. Turning recording off in a reload finishes the recordings that are still open.
 
+**Packet queue.** The game thread and the network thread copy packets into one of two queue blocks. The recorder thread swaps the blocks every 100 ms and copies the packets into the recordings. Each block has `camsMaxQueueRam` MB, so startup reserves twice that much virtual memory, even when `camsEnabled` is off, so that a config reload can turn recording on. Physical RAM is used only for the packets that were queued. `camsMaxQueueRam` is read only at startup. A config reload does not change it and prints a warning when the value in `config.lua` differs.
+
 **Shutdown.** The server saves the open recordings before it exits. It waits for the recorder thread only while that thread makes progress. After 30 seconds of a disk write that does not return, the process exits without it and the unsaved recordings are lost.
 
 ## Sync packets
@@ -44,12 +46,12 @@ In `config.lua` (defaults are in [config.lua.dist](../../config.lua.dist)):
 - `camsDir` — directory for open and finished recordings. It must exist and be writable at startup. Default `cams/`.
 - `camsIncomingPackets` — also store client-to-server packets. Default `true`.
 - `camRemoveOnCrash` — delete unfinished `*.cam` files left in `camsDir` after a crash or emergency-disable on the next startup. When `false`, startup renames them to `*.cam.crash` instead. Default `true`.
-- `camsBufferSize` — RAM buffer per recording, in KB, before a disk write. Default `100`.
+- `camsBufferSize` — RAM buffer per recording, in KB, before a disk write, from `1` to `10240`. Each recording reserves it when it starts. Default `100`.
 - `camsSaveInterval` — seconds between disk writes for one recording. Default `30`.
 - `camsSyncInterval` — seconds between sync snapshots. `0` disables them. Default `0`, because of the CPU cost above.
 - `camsMaxDuration` — maximum duration of a single recorded cam in seconds before it closes and rotates into a new cam with a fresh start snapshot. `0` disables rotation (unlimited). Positive values are clamped to at least `10` seconds. Default `3600` (`60 * 60`).
-- `camsMaxTotalRam` — total cam RAM in MB. Exceeding it emergency-disables recording until restart. Default `512`.
-- `camsMaxQueueRam` — queued packet RAM in MB. Exceeding it emergency-disables recording until restart, including when storage stops answering. Default `128`.
+- `camsMaxTotalRam` — RAM in MB for recordings waiting for a disk write. The packet queue is not included. Exceeding it emergency-disables recording until restart. Default `512`.
+- `camsMaxQueueRam` — size in MB of each of the two packet queue blocks, from `5` to `2048`. Read only at startup. Startup reserves twice this value of virtual memory. A full block, for example when storage is too slow or stops answering, emergency-disables recording until restart. Default `128`.
 - `camPlayerPort` — Cam Player port used on the character list and the `cam` login. `0` adds no recordings and disables the `cam` login. Default `7173`.
 - `camPlayerIp` — Cam Player address. Empty uses the game world IP. Default empty.
 - `camAccountListSize` — how many of this account's newest recordings to append. `0` adds none. Default `5`.

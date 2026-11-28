@@ -15,22 +15,6 @@ enum class CamPacketType : uint8_t {
 	CustomData = 0x04,
 };
 
-// One block of the packet queue. A record never crosses a block boundary, so a new
-// block does not copy the bytes already queued. Layout, packed, host endian:
-//   uint64 camId | uint64 timestampMs | uint16 packetSize | uint8 bytes[packetSize]
-// packetSize is the type byte plus the payload. Bytes from timestampMs onward are
-// exactly one on-disk record.
-struct CamSlab {
-	static constexpr size_t CAPACITY = 128 * 1024;
-
-	// Default-initialized on purpose: `new uint8_t[n]()` would zero the block.
-	CamSlab() : data(new uint8_t[CAPACITY]) {}
-
-	uint32_t used = 0;
-	uint32_t packetCount = 0;
-	std::unique_ptr<uint8_t[]> data;
-};
-
 struct CamInitInfo {
 	uint64_t camId = 0;
 	int64_t startTimeMs = 0;
@@ -60,6 +44,37 @@ struct CamCommand {
 	CamCommandType type = CamCommandType::Init;
 	uint64_t camId = 0;
 	CamInitInfo initInfo = {};
+};
+
+// One half of the double-buffered packet queue. Producers append to the write half under
+// queueLock. The cams thread swaps the halves once per tick and reads its half without the lock.
+// Record layout, packed, host endian:
+//   uint64 camId | uint64 timestampMs | uint16 packetSize | uint8 bytes[packetSize]
+// packetSize is the type byte plus the payload. Bytes from timestampMs onward are
+// exactly one on-disk record.
+struct CamQueueBuffer {
+	std::unique_ptr<uint8_t[]> data;
+	size_t capacity = 0;
+	size_t used = 0;
+	size_t packetCount = 0;
+	// afterPacketIndex counts packets from the start of this half
+	std::vector<CamCommand> commands;
+
+	// Empties the half and keeps its memory for the next round
+	void clear() {
+		used = 0;
+		packetCount = 0;
+		commands.clear();
+	}
+
+	// Gives the memory back to the system
+	void release() {
+		data.reset();
+		capacity = 0;
+		used = 0;
+		packetCount = 0;
+		std::vector<CamCommand>().swap(commands);
+	}
 };
 
 struct CamData {
@@ -99,14 +114,14 @@ class Cams : public ThreadHolder<Cams>
 		uint64_t initCam(const std::string& character, uint32_t playerId, uint32_t playerLevel,
 		                 uint32_t accountId, uint32_t ip, uint16_t version);
 		CamRotateResult rotateCam(uint64_t oldCamId, const std::string& character, uint32_t playerId,
-		                          uint32_t playerLevel, uint32_t accountId, uint32_t ip, uint16_t version,
-		                          const std::vector<std::vector<uint8_t>>& startPackets);
+		                          uint32_t playerLevel, uint32_t accountId, uint32_t ip, uint16_t version);
 		void cancelCam(uint64_t id);
 		void finishCam(uint64_t id);
 
 		void addOutgoingPacket(uint64_t id, const NetworkMessage& msg);
 		void addIncomingPacket(uint64_t id, const NetworkMessage& msg, uint16_t bufferStartPosition, uint16_t length);
-		void addSyncPackets(uint64_t id, uint64_t timestampMs, const std::vector<std::vector<uint8_t>>& packets);
+		// One message of a snapshot (sync 0x03 or rotation start 0x01). All messages of a snapshot share timestampMs.
+		void addSnapshotPacket(uint64_t id, CamPacketType type, uint64_t timestampMs, const NetworkMessage& msg);
 		void addCustomDataPacket(uint64_t id, const NetworkMessage& msg);
 
 		// Blocks cam recording until the server restarts (a config reload cannot enable it again).
@@ -134,21 +149,17 @@ class Cams : public ThreadHolder<Cams>
 		void applyRecordingState(bool recording);
 		void cleanupOldCams() const noexcept;
 
-		void addMessagePacket(uint64_t id, CamPacketType type, const NetworkMessage& msg);
-		void addPacket(uint64_t id, CamPacketType type, const uint8_t* payload, size_t length);
+		// timestampMs 0: the time the packet is queued, taken under queueLock so times follow queue order
+		void addMessagePacket(uint64_t id, CamPacketType type, const NetworkMessage& msg, uint64_t timestampMs = 0);
+		void addPacket(uint64_t id, CamPacketType type, const uint8_t* payload, size_t length, uint64_t timestampMs = 0);
 
 		// Require queueLock.
-		std::unique_ptr<CamSlab> takeFreeSlab();
-		bool prepareSlabRecords(size_t newSlabs, std::vector<std::unique_ptr<CamSlab>>& fresh);
-		bool writeSlabRecord(std::vector<std::unique_ptr<CamSlab>>& fresh, uint64_t camId, uint64_t timestampMs,
-		                     const uint8_t* prefix, size_t prefixLen, const uint8_t* payload, size_t payloadLen);
-		void releaseUnusedSlabs(std::vector<std::unique_ptr<CamSlab>>& fresh);
-		// `bytes` is memory the queue keeps. A slab is charged for its whole block.
-		bool reserveQueueBytes(size_t bytes);
-		void freePendingQueues();
+		bool canQueue() const;
+		bool hasQueueSpace(size_t bytes) const;
+		// length is 1 to 65534 bytes, checked by the callers. A full write half raises the emergency.
+		void appendRecord(uint64_t camId, uint64_t timestampMs, uint8_t type, const uint8_t* payload, size_t length);
+		void queueFull();
 
-		// Frees the block after the session buffer has copied it, or keeps it on the free list.
-		void recycleProcessedSlab(std::unique_ptr<CamSlab> slab);
 		void recordLoop();
 		bool flushCamToDisk(CamData& cam, bool finalizeRename);
 
@@ -167,19 +178,16 @@ class Cams : public ThreadHolder<Cams>
 		std::atomic<int32_t> saveIntervalSec{30};
 		std::atomic<size_t> bufferSizeLimitBytes{100 * 1024};
 		std::atomic<size_t> maxTotalRamBytes{512 * 1024 * 1024};
-		std::atomic<size_t> maxQueueRamBytes{128 * 1024 * 1024};
+		// Size of one queue half (camsMaxQueueRam), set once in startup(). Dispatcher thread only.
+		size_t queueBufferBytes = 0;
 
 		// Shared producer/consumer queue state, isolated to avoid false sharing with read-mostly flags.
 		alignas(64) std::mutex queueLock;
 		std::condition_variable queueSignal;
-		// Sum of the capacities of slabs still in the queue, including the open slab.
-		size_t pendingPacketsBytes = 0;
-		// Number of packet records in pendingSlabs and the open slab.
-		size_t pendingPacketCount = 0;
-		std::unique_ptr<CamSlab> openSlab;
-		std::vector<std::unique_ptr<CamSlab>> pendingSlabs;
-		std::vector<std::unique_ptr<CamSlab>> freeSlabs;
-		std::vector<CamCommand> pendingCommands;
+		// Producers append to *writeBuffer under queueLock. The cams thread owns
+		// the other half from one swap to the next and reads it without the lock.
+		std::array<CamQueueBuffer, 2> queueBuffers;
+		CamQueueBuffer* writeBuffer = &queueBuffers[0];
 		std::atomic<uint64_t> nextCamId{1};
 
 		// Accessed exclusively from the cams thread (join() reads lastProgressMs only on shutdown).
