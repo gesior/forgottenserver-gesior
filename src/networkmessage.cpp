@@ -64,7 +64,7 @@ void NetworkMessage::addBytes(const char* bytes, size_t size)
 
 void NetworkMessage::addPaddingBytes(size_t n)
 {
-	if (!canAdd(n)) {
+	if (info.position + n > NETWORKMESSAGE_MAXSIZE) {
 		return;
 	}
 
