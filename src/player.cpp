@@ -63,6 +63,13 @@ Player::~Player()
 		}
 	}
 
+	// Drop only the reference held by depotChests. A chest that is still inside a locker
+	// keeps the locker's own reference and is freed by that locker's ~Container,
+	// after this body (when depotLockerMap is destroyed).
+	for (const auto& it : depotChests) {
+		it.second->decrementReferenceCounter();
+	}
+
 	for (const auto& it : depotLockerMap) {
 		it.second->removeInbox(inbox);
 	}
@@ -844,9 +851,11 @@ DepotChest* Player::getDepotChest(uint32_t depotId, bool autoCreate)
 		return nullptr;
 	}
 
-	it = depotChests.emplace(depotId, new DepotChest(ITEM_DEPOT)).first;
-	it->second->setMaxDepotItems(getMaxDepotItems());
-	return it->second;
+	DepotChest* depotChest = new DepotChest(ITEM_DEPOT);
+	depotChest->incrementReferenceCounter(); // reference held by depotChests, released in ~Player
+	depotChest->setMaxDepotItems(getMaxDepotItems());
+	depotChests.emplace(depotId, depotChest);
+	return depotChest;
 }
 
 DepotLocker* Player::getDepotLocker(uint32_t depotId)
@@ -861,7 +870,10 @@ DepotLocker* Player::getDepotLocker(uint32_t depotId)
 	it->second->setDepotId(depotId);
 	it->second->internalAddThing(Item::CreateItem(ITEM_MARKET));
 	it->second->internalAddThing(inbox);
-	it->second->internalAddThing(getDepotChest(depotId, true));
+
+	DepotChest* depotChest = getDepotChest(depotId, true);
+	depotChest->incrementReferenceCounter(); // reference held by the locker, released in its ~Container
+	it->second->internalAddThing(depotChest);
 	return it->second.get();
 }
 
