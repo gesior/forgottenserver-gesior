@@ -719,28 +719,10 @@ bool Player::getStorageValue(const uint32_t key, int32_t& value) const
 
 bool Player::canSee(const Position& pos) const
 {
-	if (client) {
-		return client->canSee(pos);
+	if (!client) {
+		return false;
 	}
-	if (castHasViewers) {
-		const Position& myPos = getPosition();
-		if (myPos.z <= 7) {
-			if (pos.z > 7) {
-				return false;
-			}
-		} else if (std::abs(myPos.getZ() - pos.getZ()) > 2) {
-			return false;
-		}
-
-		const int32_t offsetz = myPos.getZ() - pos.getZ();
-		if ((pos.getX() >= myPos.getX() - Map::maxClientViewportX + offsetz) &&
-		    (pos.getX() <= myPos.getX() + (Map::maxClientViewportX + 1) + offsetz) &&
-		    (pos.getY() >= myPos.getY() - Map::maxClientViewportY + offsetz) &&
-		    (pos.getY() <= myPos.getY() + (Map::maxClientViewportY + 1) + offsetz)) {
-			return true;
-		}
-	}
-	return false;
+	return client->canSee(pos);
 }
 
 bool Player::canSeeCreature(const Creature* creature) const
