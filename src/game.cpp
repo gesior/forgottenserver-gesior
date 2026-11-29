@@ -4722,8 +4722,8 @@ void Game::cleanup()
 	}
 	ToReleaseCreatures.clear();
 
-	for (auto item : ToReleaseItems) {
-		item->decrementReferenceCounter();
+	for (size_t i = 0; i < ToReleaseItems.size(); ++i) {
+		ToReleaseItems[i]->decrementReferenceCounter();
 	}
 	ToReleaseItems.clear();
 }
