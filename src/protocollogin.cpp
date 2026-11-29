@@ -59,12 +59,15 @@ std::string formatCamDate(time_t timestamp)
 {
 	if (timestamp > 0) {
 		try {
-			return fmt::format("{:%Y-%m-%d %H:%M:%S}", fmt::localtime(timestamp));
+			return fmt::format("{:%m-%d %H:%M}", fmt::localtime(timestamp));
 		} catch (const fmt::format_error&) {
 		}
 	}
 	return "[NO TIME]";
 }
+
+// The 10.98 client sends back at most 29 characters of the selected character name.
+constexpr size_t CAM_NAME_MAX_LENGTH = 29;
 
 std::string formatAccountCamName(const AccountCam& cam, bool useTitle)
 {
@@ -76,12 +79,21 @@ std::string formatAccountCamName(const AccountCam& cam, bool useTitle)
 		}
 	}
 
-	if (label.size() > 25) {
-		label.resize(22);
-		label += "...";
+	// The client shows at most CAM_NAME_MAX_LENGTH characters; the cam player needs the trailing ";id".
+	const std::string date = formatCamDate(cam.dateStart);
+	const std::string details = fmt::format(", {:d} {}", cam.level, vocationAbbreviation(cam.vocationId));
+	const std::string id = fmt::format(";{:X}", cam.id);
+
+	const size_t fixedLength = std::min(date.size() + 1 + details.size() + id.size(), CAM_NAME_MAX_LENGTH);
+	if (label.size() > CAM_NAME_MAX_LENGTH - fixedLength) {
+		label = trimCopy(label.substr(0, CAM_NAME_MAX_LENGTH - fixedLength));
 	}
 
-	return fmt::format("{} {}, {:d} {};{:X}", formatCamDate(cam.dateStart), label, cam.level, vocationAbbreviation(cam.vocationId), cam.id);
+	std::string name = fmt::format("{} {}{}", date, label, details);
+	if (name.size() > CAM_NAME_MAX_LENGTH - id.size()) {
+		name.resize(CAM_NAME_MAX_LENGTH - id.size());
+	}
+	return name + id;
 }
 
 constexpr uint32_t CAM_PUBLIC_PAGE_SIZE = 50;
