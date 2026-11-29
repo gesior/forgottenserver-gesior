@@ -52,6 +52,9 @@ void Connection::close(bool force)
 
 	std::lock_guard<std::recursive_mutex> lockClass(connectionLock);
 	if (closed) {
+		if (force) {
+			closeSocket();
+		}
 		return;
 	}
 	closed = true;
