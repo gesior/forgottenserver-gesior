@@ -2766,7 +2766,7 @@ void Game::playerAcceptTrade(uint32_t playerId)
 	}
 
 	Player* tradePartner = player->tradePartner;
-	if (!tradePartner) {
+	if (!tradePartner || !player->tradeItem || !tradePartner->tradeItem) {
 		return;
 	}
 
