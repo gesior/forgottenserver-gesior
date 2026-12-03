@@ -27,6 +27,7 @@ class AccessList
 	private:
 		std::string list;
 		std::unordered_set<uint32_t> playerList;
+		std::unordered_set<uint32_t> guildList;
 		std::unordered_set<uint32_t> guildRankList;
 		bool allowEveryone = false;
 };

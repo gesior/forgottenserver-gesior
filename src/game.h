@@ -471,8 +471,8 @@ class Game
 		void removeMonster(Monster* monster);
 
 		Guild* getGuild(uint32_t id) const;
+		Guild* getGuildByName(const std::string& name) const;
 		void addGuild(Guild* guild);
-		void removeGuild(uint32_t guildId);
 		void decreaseBrowseFieldRef(const Position& pos);
 
 		std::unordered_map<Tile*, Container*> browseFields;
@@ -527,6 +527,7 @@ class Game
 		std::unordered_map<std::string, Player*> mappedPlayerNames;
 		std::unordered_map<uint32_t, Player*> mappedPlayerGuids;
 		std::unordered_map<uint32_t, Guild*> guilds;
+		std::unordered_map<std::string, uint32_t> guildIdsByName;
 		std::unordered_map<uint16_t, Item*> uniqueItems;
 		std::map<uint32_t, uint32_t> stages;
 		std::unordered_map<uint32_t, std::unordered_map<uint32_t, int32_t>> accountStorageMap;

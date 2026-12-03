@@ -24,11 +24,6 @@ void Guild::removeMember(Player* player)
 		g_game.updatePlayerHelpers(*member);
 	}
 	g_game.updatePlayerHelpers(*player);
-
-	if (membersOnline.empty()) {
-		g_game.removeGuild(id);
-		delete this;
-	}
 }
 
 GuildRank_ptr Guild::getRankById(uint32_t rankId)
@@ -43,8 +38,9 @@ GuildRank_ptr Guild::getRankById(uint32_t rankId)
 
 GuildRank_ptr Guild::getRankByName(const std::string& name) const
 {
+	std::string lowerName = asLowerCaseString(name);
 	for (auto rank : ranks) {
-		if (rank->name == name) {
+		if (asLowerCaseString(rank->name) == lowerName) {
 			return rank;
 		}
 	}
@@ -82,13 +78,20 @@ Guild* IOGuild::loadGuild(uint32_t guildId)
 	return nullptr;
 }
 
-uint32_t IOGuild::getGuildIdByName(const std::string& name)
+void IOGuild::loadGuilds()
 {
 	Database& db = Database::getInstance();
-
-	DBResult_ptr result = db.storeQuery(fmt::format("SELECT `id` FROM `guilds` WHERE `name` = {:s}", db.escapeString(name)));
-	if (!result) {
-		return 0;
+	if (DBResult_ptr result = db.storeQuery("SELECT `id`, `name` FROM `guilds`")) {
+		do {
+			g_game.addGuild(new Guild(result->getNumber<uint32_t>("id"), result->getString("name")));
+		} while (result->next());
 	}
-	return result->getNumber<uint32_t>("id");
+
+	if (DBResult_ptr result = db.storeQuery("SELECT `id`, `guild_id`, `name`, `level` FROM `guild_ranks`")) {
+		do {
+			if (Guild* guild = g_game.getGuild(result->getNumber<uint32_t>("guild_id"))) {
+				guild->addRank(result->getNumber<uint32_t>("id"), result->getString("name"), result->getNumber<uint16_t>("level"));
+			}
+		} while (result->next());
+	}
 }

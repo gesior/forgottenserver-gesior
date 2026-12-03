@@ -384,6 +384,7 @@ bool House::executeTransfer(HouseTransferItem* item, Player* newOwner)
 void AccessList::parseList(const std::string& list)
 {
 	playerList.clear();
+	guildList.clear();
 	guildRankList.clear();
 	allowEveryone = false;
 	this->list = list;
@@ -413,10 +414,14 @@ void AccessList::parseList(const std::string& list)
 
 		std::string::size_type at_pos = line.find("@");
 		if (at_pos != std::string::npos) {
+			std::string afterAt = line.substr(at_pos + 1);
+			trimString(afterAt);
 			if (at_pos == 0) {
-				addGuild(line.substr(1));
+				addGuild(afterAt);
 			} else {
-				addGuildRank(line.substr(0, at_pos - 1), line.substr(at_pos + 1));
+				std::string guildName = line.substr(0, at_pos);
+				trimString(guildName);
+				addGuildRank(guildName, afterAt);
 			}
 		} else if (line == "*") {
 			allowEveryone = true;
@@ -441,38 +446,17 @@ void AccessList::addPlayer(const std::string& name)
 	}
 }
 
-namespace {
-
-const Guild* getGuildByName(const std::string& name)
-{
-	uint32_t guildId = IOGuild::getGuildIdByName(name);
-	if (guildId == 0) {
-		return nullptr;
-	}
-
-	const Guild* guild = g_game.getGuild(guildId);
-	if (guild) {
-		return guild;
-	}
-
-	return IOGuild::loadGuild(guildId);
-}
-
-}
-
 void AccessList::addGuild(const std::string& name)
 {
-	const Guild* guild = getGuildByName(name);
+	const Guild* guild = g_game.getGuildByName(name);
 	if (guild) {
-		for (auto rank : guild->getRanks()) {
-			guildRankList.insert(rank->id);
-		}
+		guildList.insert(guild->getId());
 	}
 }
 
 void AccessList::addGuildRank(const std::string& name, const std::string& rankName)
 {
-	const Guild* guild = getGuildByName(name);
+	const Guild* guild = g_game.getGuildByName(name);
 	if (guild) {
 		GuildRank_ptr rank = guild->getRankByName(rankName);
 		if (rank) {
@@ -489,6 +473,11 @@ bool AccessList::isInList(const Player* player) const
 
 	auto playerIt = playerList.find(player->getGUID());
 	if (playerIt != playerList.end()) {
+		return true;
+	}
+
+	const Guild* guild = player->getGuild();
+	if (guild && guildList.find(guild->getId()) != guildList.end()) {
 		return true;
 	}
 
