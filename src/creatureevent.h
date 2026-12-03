@@ -98,8 +98,6 @@ class CreatureEvents final : public BaseEvents
 		bool registerLuaEvent(CreatureEvent* event);
 		void clear(bool fromLua) override final;
 
-		void removeInvalidEvents();
-
 	private:
 		LuaScriptInterface& getScriptInterface() override;
 		std::string getScriptBaseName() const override;
@@ -109,6 +107,7 @@ class CreatureEvents final : public BaseEvents
 		//creature events
 		using CreatureEventMap = std::map<std::string, CreatureEvent>;
 		CreatureEventMap creatureEvents;
+		std::vector<CreatureEventMap::node_type> replacedEvents;
 
 		LuaScriptInterface scriptInterface;
 };
