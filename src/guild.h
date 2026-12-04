@@ -70,7 +70,7 @@ using GuildWarVector = std::vector<uint32_t>;
 namespace IOGuild
 {
 	Guild* loadGuild(uint32_t guildId);
-	uint32_t getGuildIdByName(const std::string& name);
+	void loadGuilds();
 };
 
 #endif

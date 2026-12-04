@@ -5659,14 +5659,19 @@ Guild* Game::getGuild(uint32_t id) const
 	return it->second;
 }
 
+Guild* Game::getGuildByName(const std::string& name) const
+{
+	auto it = guildIdsByName.find(asLowerCaseString(name));
+	if (it == guildIdsByName.end()) {
+		return nullptr;
+	}
+	return getGuild(it->second);
+}
+
 void Game::addGuild(Guild* guild)
 {
 	guilds[guild->getId()] = guild;
-}
-
-void Game::removeGuild(uint32_t guildId)
-{
-	guilds.erase(guildId);
+	guildIdsByName[asLowerCaseString(guild->getName())] = guild->getId();
 }
 
 void Game::decreaseBrowseFieldRef(const Position& pos)
