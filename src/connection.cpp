@@ -307,6 +307,20 @@ void Connection::send(const OutputMessage_ptr& msg)
 		return;
 	}
 
+	// the front message is encrypted and written by the network thread without connectionLock
+	if (messageQueue.size() >= 2) {
+		const auto& tail = messageQueue.back();
+		if (tail->getLength() + msg->getLength() <= NetworkMessage::MAX_PROTOCOL_BODY_LENGTH) {
+			tail->append(msg);
+			return;
+		}
+
+		if (messageQueue.size() >= CONNECTION_MAX_QUEUED_MESSAGES) {
+			boost::asio::post(socket.get_executor(), [thisPtr = shared_from_this()]() { thisPtr->close(FORCE_CLOSE); });
+			return;
+		}
+	}
+
 	bool noPendingWrite = messageQueue.empty();
 	messageQueue.emplace_back(msg);
 	if (noPendingWrite) {
