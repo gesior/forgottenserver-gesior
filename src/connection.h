@@ -8,6 +8,8 @@
 
 static constexpr int32_t CONNECTION_WRITE_TIMEOUT = 30;
 static constexpr int32_t CONNECTION_READ_TIMEOUT = 30;
+// each OutputMessage holds a full NETWORKMESSAGE_MAXSIZE buffer; 100 -> 100 * 24590 = 2459 KB of packets per connection
+static constexpr size_t CONNECTION_MAX_QUEUED_MESSAGES = 100;
 
 class Protocol;
 using Protocol_ptr = std::shared_ptr<Protocol>;
