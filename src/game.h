@@ -225,13 +225,14 @@ class Game
 		ReturnValue internalMoveItem(Cylinder* fromCylinder, Cylinder* toCylinder, int32_t index,
 		                             Item* item, uint32_t count, Item** _moveItem, uint32_t flags = 0, Creature* actor = nullptr, Item* tradeItem = nullptr, const Position* fromPos = nullptr, const Position* toPos = nullptr);
 
+		// addedItem gets the item that received the added count (its last part when split); item is released when it stacks onto another one
 		ReturnValue internalAddItem(Cylinder* toCylinder, Item* item, int32_t index = INDEX_WHEREEVER,
-		                            uint32_t flags = 0, bool test = false);
+		                            uint32_t flags = 0, bool test = false, Item** addedItem = nullptr);
 		ReturnValue internalAddItem(Cylinder* toCylinder, Item* item, int32_t index,
-		                            uint32_t flags, bool test, uint32_t& remainderCount);
+		                            uint32_t flags, bool test, uint32_t& remainderCount, Item** addedItem = nullptr);
 		ReturnValue internalRemoveItem(Item* item, int32_t count = -1, bool test = false, uint32_t flags = 0);
 
-		ReturnValue internalPlayerAddItem(Player* player, Item* item, bool dropOnMap = true, slots_t slot = CONST_SLOT_WHEREEVER);
+		ReturnValue internalPlayerAddItem(Player* player, Item* item, bool dropOnMap = true, slots_t slot = CONST_SLOT_WHEREEVER, Item** addedItem = nullptr);
 
 		/**
 		  * Find an item of a certain type
