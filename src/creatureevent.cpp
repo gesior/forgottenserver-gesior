@@ -24,15 +24,6 @@ void CreatureEvents::clear(bool fromLua)
 	reInitState(fromLua);
 }
 
-void CreatureEvents::removeInvalidEvents()
-{
-	for (auto it = creatureEvents.begin(); it != creatureEvents.end(); ++it) {
-		if (it->second.getScriptId() == 0) {
-			creatureEvents.erase(it->second.getName());
-		}
-	}
-}
-
 LuaScriptInterface& CreatureEvents::getScriptInterface()
 {
 	return scriptInterface;
@@ -60,6 +51,12 @@ bool CreatureEvents::registerEvent(Event_ptr event, const pugi::xml_node&)
 	}
 
 	CreatureEvent* oldEvent = getEventByName(creatureEvent->getName(), false);
+	if (oldEvent && !oldEvent->isLoaded() && oldEvent->getEventType() != creatureEvent->getEventType()) {
+		// type changed: creatures can still point to the old event, so it is kept outside the map
+		replacedEvents.push_back(creatureEvents.extract(creatureEvent->getName()));
+		oldEvent = nullptr;
+	}
+
 	if (oldEvent) {
 		//if there was an event with the same that is not loaded
 		//(happens when reloading), it is reused
@@ -84,6 +81,12 @@ bool CreatureEvents::registerLuaEvent(CreatureEvent* event)
 	}
 
 	CreatureEvent* oldEvent = getEventByName(creatureEvent->getName(), false);
+	if (oldEvent && !oldEvent->isLoaded() && oldEvent->getEventType() != creatureEvent->getEventType()) {
+		// type changed: creatures can still point to the old event, so it is kept outside the map
+		replacedEvents.push_back(creatureEvents.extract(creatureEvent->getName()));
+		oldEvent = nullptr;
+	}
+
 	if (oldEvent) {
 		//if there was an event with the same that is not loaded
 		//(happens when reloading), it is reused
@@ -114,7 +117,7 @@ bool CreatureEvents::playerLogin(Player* player) const
 {
 	//fire global event if is registered
 	for (const auto& it : creatureEvents) {
-		if (it.second.getEventType() == CREATURE_EVENT_LOGIN) {
+		if (it.second.isLoaded() && it.second.getEventType() == CREATURE_EVENT_LOGIN) {
 			if (!it.second.executeOnLogin(player)) {
 				return false;
 			}
@@ -127,7 +130,7 @@ bool CreatureEvents::playerLogout(Player* player) const
 {
 	//fire global event if is registered
 	for (const auto& it : creatureEvents) {
-		if (it.second.getEventType() == CREATURE_EVENT_LOGOUT) {
+		if (it.second.isLoaded() && it.second.getEventType() == CREATURE_EVENT_LOGOUT) {
 			if (!it.second.executeOnLogout(player)) {
 				return false;
 			}
@@ -140,7 +143,7 @@ bool CreatureEvents::playerAdvance(Player* player, skills_t skill, uint32_t oldL
                                        uint32_t newLevel)
 {
 	for (auto& it : creatureEvents) {
-		if (it.second.getEventType() == CREATURE_EVENT_ADVANCE) {
+		if (it.second.isLoaded() && it.second.getEventType() == CREATURE_EVENT_ADVANCE) {
 			if (!it.second.executeAdvance(player, skill, oldLevel, newLevel)) {
 				return false;
 			}
@@ -258,12 +261,13 @@ void CreatureEvent::copyEvent(CreatureEvent* creatureEvent)
 	scriptInterface = creatureEvent->scriptInterface;
 	scripted = creatureEvent->scripted;
 	loaded = creatureEvent->loaded;
+	fromLua = creatureEvent->fromLua;
 }
 
 void CreatureEvent::clearEvent()
 {
+	// scriptInterface stays: an event list copied before a reload can still call this event
 	scriptId = 0;
-	scriptInterface = nullptr;
 	scripted = false;
 	loaded = false;
 }
