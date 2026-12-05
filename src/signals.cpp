@@ -78,11 +78,17 @@ void sighupHandler()
 	g_game.raids.startup();
 	std::cout << "Reloaded raids." << std::endl;
 
-	g_monsters.reload();
-	std::cout << "Reloaded monsters." << std::endl;
-
-	g_spells->reload();
+	if (!g_spells->reload()) {
+		std::cout << "[Error - sighupHandler] Failed to reload spells." << std::endl;
+		std::terminate();
+	}
 	std::cout << "Reloaded spells." << std::endl;
+
+	if (!g_monsters.reload()) {
+		std::cout << "[Error - sighupHandler] Failed to reload monsters." << std::endl;
+		std::terminate();
+	}
+	std::cout << "Reloaded monsters." << std::endl;
 
 	g_talkActions->reload();
 	std::cout << "Reloaded talk actions." << std::endl;
