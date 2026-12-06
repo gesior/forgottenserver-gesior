@@ -189,7 +189,9 @@ void Game::saveGameState()
 		IOLoginData::savePlayer(it.second);
 	}
 
-	Map::save();
+	if (!Map::save()) {
+		std::cout << "[Error - Game::saveGameState] Failed to save houses." << std::endl;
+	}
 
 	if (!saveGlobalStorages()) {
 		std::cout << "[Error - Game::saveGameState] Failed to save global storage values." << std::endl;
