@@ -35,7 +35,8 @@ Position NetworkMessage::getPosition()
 void NetworkMessage::addString(const std::string& value)
 {
 	size_t stringLen = value.length();
-	if (!canAdd(stringLen + 2) || stringLen > 8192) {
+	if (stringLen > std::numeric_limits<uint16_t>::max() || !canAdd(stringLen + 2)) {
+		std::cout << "[Warning - NetworkMessage::addString] String of length " << stringLen << " does not fit into the packet." << std::endl;
 		return;
 	}
 
