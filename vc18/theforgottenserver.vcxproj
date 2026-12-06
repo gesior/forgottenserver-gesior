@@ -347,7 +347,7 @@
     vcpkg copies dependency DLLs only when the linker actually runs.
     An incremental build skips that step, so the .exe is left without its DLLs.
     Release|x64 outputs into the repository root; every other configuration
-    outputs into vc17\$(Platform)\$(Configuration).
+    outputs into vc18\$(Platform)\$(Configuration).
   -->
   <Target Name="CopyVcpkgRuntimeDlls" AfterTargets="PostBuildEvent">
     <PropertyGroup>
