@@ -4534,7 +4534,7 @@ int LuaScriptInterface::luaGameCreateItem(lua_State* L)
 			return 1;
 		}
 
-		g_game.internalAddItem(tile, item, INDEX_WHEREEVER, FLAG_NOLIMIT);
+		g_game.internalAddItem(tile, item, INDEX_WHEREEVER, FLAG_NOLIMIT, false, &item);
 	} else {
 		getScriptEnv()->addTempItem(item);
 		item->setParent(VirtualCylinder::virtualCylinder);
@@ -5619,10 +5619,11 @@ int LuaScriptInterface::luaTileAddItem(lua_State* L)
 
 	uint32_t flags = getNumber<uint32_t>(L, 4, 0);
 
-	ReturnValue ret = g_game.internalAddItem(tile, item, INDEX_WHEREEVER, flags);
+	Item* addedItem = nullptr;
+	ReturnValue ret = g_game.internalAddItem(tile, item, INDEX_WHEREEVER, flags, false, &addedItem);
 	if (ret == RETURNVALUE_NOERROR) {
-		pushUserdata<Item>(L, item);
-		setItemMetatable(L, -1, item);
+		pushUserdata<Item>(L, addedItem);
+		setItemMetatable(L, -1, addedItem);
 	} else {
 		delete item;
 		lua_pushnil(L);
@@ -7161,10 +7162,11 @@ int LuaScriptInterface::luaContainerAddItem(lua_State* L)
 	int32_t index = getNumber<int32_t>(L, 4, INDEX_WHEREEVER);
 	uint32_t flags = getNumber<uint32_t>(L, 5, 0);
 
-	ReturnValue ret = g_game.internalAddItem(container, item, index, flags);
+	Item* addedItem = nullptr;
+	ReturnValue ret = g_game.internalAddItem(container, item, index, flags, false, &addedItem);
 	if (ret == RETURNVALUE_NOERROR) {
-		pushUserdata<Item>(L, item);
-		setItemMetatable(L, -1, item);
+		pushUserdata<Item>(L, addedItem);
+		setItemMetatable(L, -1, addedItem);
 	} else {
 		delete item;
 		lua_pushnil(L);
@@ -9460,7 +9462,8 @@ int LuaScriptInterface::luaPlayerAddItem(lua_State* L)
 			return 1;
 		}
 
-		ReturnValue ret = g_game.internalPlayerAddItem(player, item, canDropOnMap, slot);
+		Item* addedItem = nullptr;
+		ReturnValue ret = g_game.internalPlayerAddItem(player, item, canDropOnMap, slot, &addedItem);
 		if (ret != RETURNVALUE_NOERROR) {
 			delete item;
 			if (!hasTable) {
@@ -9471,12 +9474,12 @@ int LuaScriptInterface::luaPlayerAddItem(lua_State* L)
 
 		if (hasTable) {
 			lua_pushnumber(L, i);
-			pushUserdata<Item>(L, item);
-			setItemMetatable(L, -1, item);
+			pushUserdata<Item>(L, addedItem);
+			setItemMetatable(L, -1, addedItem);
 			lua_settable(L, -3);
 		} else {
-			pushUserdata<Item>(L, item);
-			setItemMetatable(L, -1, item);
+			pushUserdata<Item>(L, addedItem);
+			setItemMetatable(L, -1, addedItem);
 		}
 	}
 	return 1;
