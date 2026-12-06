@@ -28,23 +28,23 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
     <EnableUnitySupport>true</EnableUnitySupport>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v143</PlatformToolset>
+    <PlatformToolset>v145</PlatformToolset>
     <EnableUnitySupport>true</EnableUnitySupport>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
@@ -343,4 +343,35 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <!--
+    vcpkg copies dependency DLLs only when the linker actually runs.
+    An incremental build skips that step, so the .exe is left without its DLLs.
+    Release|x64 outputs into the repository root; every other configuration
+    outputs into vc17\$(Platform)\$(Configuration).
+  -->
+  <Target Name="CopyVcpkgRuntimeDlls" AfterTargets="PostBuildEvent">
+    <PropertyGroup>
+      <_VcpkgRuntimeBin>$(_ZVcpkgCurrentInstalledDir)$(_ZVcpkgConfigSubdir)bin</_VcpkgRuntimeBin>
+      <_VcpkgApplocalCopiedLog>$(IntDir)vcpkg.applocal.log</_VcpkgApplocalCopiedLog>
+      <_VcpkgApplocalTLog>$(TLogLocation)$(ProjectName).write.1u.tlog</_VcpkgApplocalTLog>
+      <_VcpkgOutputDir>$([MSBuild]::EnsureTrailingSlash($(OutDir)))</_VcpkgOutputDir>
+    </PropertyGroup>
+    <MakeDir Directories="$(OutDir);$(IntDir)" Condition="!Exists('$(OutDir)') or !Exists('$(IntDir)')" />
+    <Exec
+      Condition="Exists('$(_VcpkgRuntimeBin)') and Exists('$(TargetPath)') and Exists('$(_ZVcpkgExecutable)')"
+      Command="&quot;$(_ZVcpkgExecutable)&quot; z-applocal --target-binary=&quot;$(TargetPath)&quot; --installed-bin-dir=&quot;$(_VcpkgRuntimeBin)&quot; --tlog-file=&quot;$(_VcpkgApplocalTLog)&quot; --copied-files-log=&quot;$(_VcpkgApplocalCopiedLog)&quot;"
+      IgnoreExitCode="true">
+      <Output TaskParameter="ExitCode" PropertyName="_CopyVcpkgRuntimeDllsExitCode" />
+    </Exec>
+    <ReadLinesFromFile File="$(_VcpkgApplocalCopiedLog)" Condition="Exists('$(_VcpkgApplocalCopiedLog)') and '$(_CopyVcpkgRuntimeDllsExitCode)' == '0'">
+      <Output TaskParameter="Lines" ItemName="_VcpkgCopiedDll" />
+    </ReadLinesFromFile>
+    <ItemGroup Condition="'@(_VcpkgCopiedDll)' != ''">
+      <FileWrites Include="@(_VcpkgCopiedDll -> '$(_VcpkgOutputDir)%(Filename)%(Extension)')" />
+    </ItemGroup>
+    <Message Importance="High" Condition="'@(_VcpkgCopiedDll)' != ''" Text="Copied vcpkg DLLs to $(_VcpkgOutputDir):%0D%0A@(_VcpkgCopiedDll -> '%(Filename)%(Extension)', '%0D%0A')" />
+    <Warning Condition="!Exists('$(_VcpkgRuntimeBin)')" Text="vcpkg runtime directory not found: $(_VcpkgRuntimeBin). DLLs were not copied next to $(TargetFileName)." />
+    <Warning Condition="Exists('$(_VcpkgRuntimeBin)') and '$(_CopyVcpkgRuntimeDllsExitCode)' != '0' and '$(_CopyVcpkgRuntimeDllsExitCode)' != ''" Text="vcpkg z-applocal failed (exit $(_CopyVcpkgRuntimeDllsExitCode)) while copying DLLs next to $(TargetPath)." />
+    <Warning Condition="'$(_CopyVcpkgRuntimeDllsExitCode)' == '0' and '@(_VcpkgCopiedDll)' == ''" Text="No vcpkg DLLs were copied next to $(TargetPath). Checked $(_VcpkgRuntimeBin)." />
+  </Target>
 </Project>
