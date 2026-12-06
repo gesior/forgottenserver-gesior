@@ -392,7 +392,10 @@ void AccessList::parseList(const std::string& list)
 		return;
 	}
 
-	std::istringstream listStream(list);
+	// bytes outside ASCII are not valid UTF-8 for the database column'?
+	std::replace_if(this->list.begin(), this->list.end(), [](unsigned char c) { return c >= 0x80; }, '?');
+
+	std::istringstream listStream(this->list);
 	std::string line;
 
 	uint16_t lineNo = 1;

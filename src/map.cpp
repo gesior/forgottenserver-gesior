@@ -37,26 +37,22 @@ bool Map::loadMap(const std::string& identifier, bool loadHouses, const Position
 
 bool Map::save()
 {
-	bool saved = false;
+	bool savedInfo = false;
 	for (uint32_t tries = 0; tries < 3; tries++) {
 		if (IOMapSerialize::saveHouseInfo()) {
-			saved = true;
+			savedInfo = true;
 			break;
 		}
 	}
 
-	if (!saved) {
-		return false;
-	}
-
-	saved = false;
+	bool savedItems = false;
 	for (uint32_t tries = 0; tries < 3; tries++) {
 		if (IOMapSerialize::saveHouseItems()) {
-			saved = true;
+			savedItems = true;
 			break;
 		}
 	}
-	return saved;
+	return savedInfo && savedItems;
 }
 
 Tile* Map::getTile(uint16_t x, uint16_t y, uint8_t z) const
