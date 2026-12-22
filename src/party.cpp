@@ -4,10 +4,12 @@
 #include "otpch.h"
 
 #include "party.h"
+#include "chat.h"
 #include "game.h"
 #include "configmanager.h"
 #include "events.h"
 
+extern Chat* g_chat;
 extern Game g_game;
 extern ConfigManager g_config;
 extern Events* g_events;
@@ -57,6 +59,7 @@ void Party::disband()
 		g_game.updatePlayerHelpers(*member);
 	}
 	memberList.clear();
+	g_chat->deletePartyChannel(this);
 	delete this;
 }
 
