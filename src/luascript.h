@@ -210,7 +210,12 @@ class LuaScriptInterface
 		}
 
 		static bool reserveScriptEnv() {
-			return ++scriptEnvIndex < 16;
+			if (scriptEnvIndex + 1 >= 16) {
+				return false;
+			}
+
+			++scriptEnvIndex;
+			return true;
 		}
 
 		static void resetScriptEnv() {
