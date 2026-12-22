@@ -495,6 +495,15 @@ bool Chat::talkToChannel(const Player& player, SpeakClasses type, const std::str
 
 ChannelList Chat::getChannelList(const Player& player)
 {
+	// canJoin scripts can disband the party, run them before taking a pointer to its channel
+	ChannelList joinableChannels;
+	for (const auto& it : normalChannels) {
+		ChatChannel* channel = getChannel(player, it.first);
+		if (channel) {
+			joinableChannels.push_back(channel);
+		}
+	}
+
 	ChannelList list;
 	if (player.getGuild()) {
 		ChatChannel* channel = getChannel(player, CHANNEL_GUILD);
@@ -520,12 +529,7 @@ ChannelList Chat::getChannelList(const Player& player)
 		}
 	}
 
-	for (const auto& it : normalChannels) {
-		ChatChannel* channel = getChannel(player, it.first);
-		if (channel) {
-			list.push_back(channel);
-		}
-	}
+	list.splice(list.end(), joinableChannels);
 
 	bool hasPrivate = false;
 	for (auto& it : privateChannels) {

@@ -4,10 +4,12 @@
 #include "otpch.h"
 
 #include "party.h"
+#include "chat.h"
 #include "game.h"
 #include "configmanager.h"
 #include "events.h"
 
+extern Chat* g_chat;
 extern Game g_game;
 extern ConfigManager g_config;
 extern Events* g_events;
@@ -26,8 +28,8 @@ void Party::disband()
 	Player* currentLeader = leader;
 	leader = nullptr;
 
-	currentLeader->setParty(nullptr);
 	currentLeader->sendClosePrivate(CHANNEL_PARTY);
+	currentLeader->setParty(nullptr);
 	g_game.updatePlayerShield(currentLeader);
 	g_game.updatePlayerHelpers(*currentLeader);
 	currentLeader->sendCreatureSkull(currentLeader);
@@ -40,8 +42,8 @@ void Party::disband()
 	inviteList.clear();
 
 	for (Player* member : memberList) {
-		member->setParty(nullptr);
 		member->sendClosePrivate(CHANNEL_PARTY);
+		member->setParty(nullptr);
 		member->sendTextMessage(MESSAGE_INFO_DESCR, "Your party has been disbanded.");
 	}
 
@@ -57,6 +59,7 @@ void Party::disband()
 		g_game.updatePlayerHelpers(*member);
 	}
 	memberList.clear();
+	g_chat->deletePartyChannel(this);
 	delete this;
 }
 
@@ -93,8 +96,8 @@ bool Party::leaveParty(Player* player)
 		memberList.erase(it);
 	}
 
-	player->setParty(nullptr);
 	player->sendClosePrivate(CHANNEL_PARTY);
+	player->setParty(nullptr);
 	g_game.updatePlayerShield(player);
 	g_game.updatePlayerHelpers(*player);
 
