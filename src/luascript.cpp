@@ -10410,7 +10410,7 @@ int LuaScriptInterface::luaPlayerCanCast(lua_State* L)
 {
 	// player:canCast(spell)
 	Player* player = getUserdata<Player>(L, 1);
-	InstantSpell* spell = getUserdata<InstantSpell>(L, 2);
+	InstantSpell* spell = dynamic_cast<InstantSpell*>(getUserdata<Spell>(L, 2));
 	if (player && spell) {
 		pushBoolean(L, spell->canCast(player));
 	} else {
