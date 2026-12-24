@@ -9644,8 +9644,8 @@ int LuaScriptInterface::luaPlayerShowTextDialog(lua_State* L)
 	player->setWriteItem(item, length);
 
 	Cylinder* parent = item->getParent();
-	if (!isUserdata(L, 2) || parent == VirtualCylinder::virtualCylinder) {
-		// the text window takes over a new or temporary item
+	if (!isUserdata(L, 2) || (canWrite && parent == VirtualCylinder::virtualCylinder)) {
+		// the text window takes over a new item, and a temporary one if it can be edited
 		ScriptEnvironment::removeTempItem(item);
 		item->decrementReferenceCounter();
 		parent = nullptr;
@@ -9656,6 +9656,10 @@ int LuaScriptInterface::luaPlayerShowTextDialog(lua_State* L)
 		item->setParent(player);
 	}
 	player->sendTextWindow(item, length, canWrite);
+	if (!canWrite) {
+		// a modified client could still edit the item
+		player->setWriteItem(nullptr);
+	}
 	pushBoolean(L, true);
 	return 1;
 }
