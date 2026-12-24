@@ -9641,11 +9641,25 @@ int LuaScriptInterface::luaPlayerShowTextDialog(lua_State* L)
 		length = std::max<int32_t>(text.size(), length);
 	}
 
-	item->setParent(player);
-	player->windowTextId++;
-	player->writeItem = item;
-	player->maxWriteLen = length;
+	player->setWriteItem(item, length);
+
+	Cylinder* parent = item->getParent();
+	if (!isUserdata(L, 2) || (canWrite && parent == VirtualCylinder::virtualCylinder)) {
+		// the text window takes over a new item, and a temporary one if it can be edited
+		ScriptEnvironment::removeTempItem(item);
+		item->decrementReferenceCounter();
+		parent = nullptr;
+	}
+
+	// an item outside the game needs a parent to be writable, setWriteItem resets it
+	if (!parent) {
+		item->setParent(player);
+	}
 	player->sendTextWindow(item, length, canWrite);
+	if (!canWrite) {
+		// a modified client could still edit the item
+		player->setWriteItem(nullptr);
+	}
 	pushBoolean(L, true);
 	return 1;
 }

@@ -56,6 +56,9 @@ Player::Player(ProtocolGame_ptr p) :
 
 Player::~Player()
 {
+	// before the inventory is released, because it searches for the item there
+	setWriteItem(nullptr);
+
 	for (Item* item : inventory) {
 		if (item) {
 			item->setParent(nullptr);
@@ -79,7 +82,6 @@ Player::~Player()
 	storeInbox->setParent(nullptr);
 	storeInbox->decrementReferenceCounter();
 
-	setWriteItem(nullptr);
 	setEditHouse(nullptr);
 }
 
@@ -929,7 +931,12 @@ void Player::setWriteItem(Item* item, uint16_t maxWriteLen /*= 0*/)
 	windowTextId++;
 
 	if (writeItem) {
-		writeItem->decrementReferenceCounter();
+		// parent set by showTextDialog, the item is not in the inventory
+		if (writeItem->getParent() == this && getThingIndex(writeItem) == -1) {
+			writeItem->setParent(nullptr);
+		}
+		// deferred, playerWriteItem or a running script may still use the item
+		g_game.ReleaseItem(writeItem);
 	}
 
 	if (item) {
