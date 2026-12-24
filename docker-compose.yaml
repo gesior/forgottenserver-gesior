@@ -3,8 +3,13 @@ services:
     build:
       context: .
     restart: always
+    env_file:
+      - path: .env
+        required: false
     volumes:
       - .:/srv
     ports:
       - "7171:7171"
       - "7172:7172"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

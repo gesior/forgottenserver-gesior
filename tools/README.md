@@ -2,7 +2,7 @@
 
 Optional programs that sit next to the game server. The root `docker-compose.yaml` starts only the game server.
 
-Database settings stay in the repository root `.env` (see `.env.example`). `tools/docker-compose.yaml` loads that file into every service.
+Database settings stay in the repository root `.env` (see `.env.example`). `tools/docker-compose.yaml` loads that file into every service. The root `docker-compose.yaml` passes it to the game server, where it overrides `config.lua`.
 
 ## Cam Mover
 
