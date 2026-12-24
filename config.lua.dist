@@ -70,6 +70,8 @@ checkExpiredMarketOffersEachMinutes = 60
 maxMarketOffersAtATimePerPlayer = 100
 
 -- MySQL
+-- NOTE: environment variables DB_HOST, DB_USER, DB_PASS, DB_NAME and DB_PORT override these values
+-- docker-compose.yaml sets them from the .env file (see .env.example)
 mysqlHost = "127.0.0.1"
 mysqlUser = "forgottenserver"
 mysqlPass = ""

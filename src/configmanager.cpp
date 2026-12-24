@@ -66,6 +66,29 @@ bool getGlobalBoolean(lua_State* L, const char* identifier, const bool defaultVa
 	return val != 0;
 }
 
+// a variable set to an empty string is a value too, only an unset one falls back to config.lua
+std::string getEnvString(const char* name, const std::string& defaultValue)
+{
+	const char* value = std::getenv(name);
+	return value ? value : defaultValue;
+}
+
+int32_t getEnvPort(const char* name, const int32_t defaultValue)
+{
+	const char* value = std::getenv(name);
+	if (!value) {
+		return defaultValue;
+	}
+
+	char* end;
+	const long port = std::strtol(value, &end, 10);
+	if (*end != '\0' || port < 1 || port > std::numeric_limits<uint16_t>::max()) {
+		std::cout << "[Warning - ConfigManager::load] Invalid " << name << " \"" << value << "\", using the value from config.lua." << std::endl;
+		return defaultValue;
+	}
+	return port;
+}
+
 }
 
 ConfigManager::ConfigManager()
@@ -169,13 +192,13 @@ bool ConfigManager::load()
 		string[MAP_NAME] = getGlobalString(L, "mapName", "forgotten");
 		string[MAP_AUTHOR] = getGlobalString(L, "mapAuthor", "Unknown");
 		string[HOUSE_RENT_PERIOD] = getGlobalString(L, "houseRentPeriod", "never");
-		string[MYSQL_HOST] = getGlobalString(L, "mysqlHost", "127.0.0.1");
-		string[MYSQL_USER] = getGlobalString(L, "mysqlUser", "forgottenserver");
-		string[MYSQL_PASS] = getGlobalString(L, "mysqlPass", "");
-		string[MYSQL_DB] = getGlobalString(L, "mysqlDatabase", "forgottenserver");
+		string[MYSQL_HOST] = getEnvString("DB_HOST", getGlobalString(L, "mysqlHost", "127.0.0.1"));
+		string[MYSQL_USER] = getEnvString("DB_USER", getGlobalString(L, "mysqlUser", "forgottenserver"));
+		string[MYSQL_PASS] = getEnvString("DB_PASS", getGlobalString(L, "mysqlPass", ""));
+		string[MYSQL_DB] = getEnvString("DB_NAME", getGlobalString(L, "mysqlDatabase", "forgottenserver"));
 		string[MYSQL_SOCK] = getGlobalString(L, "mysqlSock", "");
 
-		integer[SQL_PORT] = getGlobalNumber(L, "mysqlPort", 3306);
+		integer[SQL_PORT] = getEnvPort("DB_PORT", getGlobalNumber(L, "mysqlPort", 3306));
 
 		if (integer[GAME_PORT] == 0) {
 			integer[GAME_PORT] = getGlobalNumber(L, "gameProtocolPort", 7172);
