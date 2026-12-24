@@ -359,7 +359,7 @@
     <MakeDir Directories="$(OutDir);$(IntDir)" Condition="!Exists('$(OutDir)') or !Exists('$(IntDir)')" />
     <Exec
       Condition="Exists('$(_VcpkgRuntimeBin)') and Exists('$(TargetPath)') and Exists('$(_ZVcpkgExecutable)')"
-      Command="&quot;$(_ZVcpkgExecutable)&quot; z-applocal --target-binary=&quot;$(TargetPath)&quot; --installed-bin-dir=&quot;$(_VcpkgRuntimeBin)&quot; --tlog-file=&quot;$(_VcpkgApplocalTLog)&quot; --copied-files-log=&quot;$(_VcpkgApplocalCopiedLog)&quot;"
+      Command="&quot;$(_ZVcpkgExecutable)&quot; z-applocal --target-binary=&quot;$(TargetPath)&quot; --installed-bin-dir=&quot;$(_VcpkgRuntimeBin)&quot; --copied-files-log=&quot;$(_VcpkgApplocalCopiedLog)&quot;"
       IgnoreExitCode="true">
       <Output TaskParameter="ExitCode" PropertyName="_CopyVcpkgRuntimeDllsExitCode" />
     </Exec>
@@ -369,9 +369,18 @@
     <ItemGroup Condition="'@(_VcpkgCopiedDll)' != ''">
       <FileWrites Include="@(_VcpkgCopiedDll -> '$(_VcpkgOutputDir)%(Filename)%(Extension)')" />
     </ItemGroup>
+    <!-- Log the copies as outputs, so that Visual Studio builds again when one is missing. -->
+    <WriteLinesToFile File="$(_VcpkgApplocalTLog)" Lines="^$(ProjectPath);@(_VcpkgCopiedDll -> '$(TargetDir)%(Filename)%(Extension)')" Encoding="Unicode" Overwrite="true" />
     <Message Importance="High" Condition="'@(_VcpkgCopiedDll)' != ''" Text="Copied vcpkg DLLs to $(_VcpkgOutputDir):%0D%0A@(_VcpkgCopiedDll -> '%(Filename)%(Extension)', '%0D%0A')" />
     <Warning Condition="!Exists('$(_VcpkgRuntimeBin)')" Text="vcpkg runtime directory not found: $(_VcpkgRuntimeBin). DLLs were not copied next to $(TargetFileName)." />
     <Warning Condition="Exists('$(_VcpkgRuntimeBin)') and '$(_CopyVcpkgRuntimeDllsExitCode)' != '0' and '$(_CopyVcpkgRuntimeDllsExitCode)' != ''" Text="vcpkg z-applocal failed (exit $(_CopyVcpkgRuntimeDllsExitCode)) while copying DLLs next to $(TargetPath)." />
-    <Warning Condition="'$(_CopyVcpkgRuntimeDllsExitCode)' == '0' and '@(_VcpkgCopiedDll)' == ''" Text="No vcpkg DLLs were copied next to $(TargetPath). Checked $(_VcpkgRuntimeBin)." />
+    <Error Condition="'$(_CopyVcpkgRuntimeDllsExitCode)' == '0' and '@(_VcpkgCopiedDll)' == ''" Text="The DLLs that $(TargetFileName) needs are missing from $(_VcpkgRuntimeBin). Delete $(_ZVcpkgInstalledDir) and build again, vcpkg will reinstall them." />
+  </Target>
+  <!--
+    vcpkg logs its own DLLs in vcpkg_installed as outputs of this project, and
+    Rebuild and Clean delete every logged output. Remove that log before they run.
+  -->
+  <Target Name="KeepVcpkgInstalledDlls" BeforeTargets="CoreCppClean">
+    <Delete Files="$(TLogLocation)$(ProjectName).write.1u.tlog" />
   </Target>
 </Project>
