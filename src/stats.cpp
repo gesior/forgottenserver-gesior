@@ -50,6 +50,7 @@ void Stats::threadMain()
 		parseLuaQueue(lua_stats);
 		parseSqlQueue(sql_stats);
 		parseSpecialQueue(special_stats);
+		flushSlowLogs();
 
 		int threadId = 0;
 		for (auto& dispatcher : dispatchers) {
@@ -205,14 +206,28 @@ void Stats::parseSpecialQueue(std::forward_list<Stat*>& queue)
 
 void Stats::writeSlowInfo(const std::string& file, uint64_t executionTime, const std::string& description, const std::string& extraDescription)
 {
-	std::ofstream out(std::string("data/logs/stats/") + file, std::ofstream::out | std::ofstream::app);
+	auto& out = slowLogStreams[file];
 	if (!out.is_open()) {
-		std::clog << "Can't open " << std::string("data/logs/stats/") + file << " (check if directory exists)" << std::endl;
-		return;
+		out.clear();
+		out.open(std::string("data/logs/stats/") + file, std::ofstream::out | std::ofstream::app);
+		if (!out.is_open()) {
+			std::clog << "Can't open " << std::string("data/logs/stats/") + file << " (check if directory exists)" << std::endl;
+			return;
+		}
 	}
 	out << "[" << formatDate(time(nullptr)) << "] Execution time: " << (executionTime / 1000000) << " ms - " << description << " - " << extraDescription << "\n";
-	out.flush();
-	out.close();
+}
+
+void Stats::flushSlowLogs()
+{
+	for (auto& [file, out] : slowLogStreams) {
+		if (out.is_open()) {
+			out.close();
+			if (out.fail()) {
+				std::clog << "Failed to write " << std::string("data/logs/stats/") + file << std::endl;
+			}
+		}
+	}
 }
 
 void Stats::writeStats(const std::string& file, const statsMap& stats, const std::string& extraInfo)

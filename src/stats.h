@@ -5,6 +5,9 @@
 
 #include "thread_holder_base.h"
 
+#include <fstream>
+#include <unordered_map>
+
 class Task;
 
 struct Stat {
@@ -59,10 +62,12 @@ private:
 	void parseLuaQueue(std::forward_list<Stat*>& queue);
 	void parseSqlQueue(std::forward_list<Stat*>& queue);
 	void parseSpecialQueue(std::forward_list<Stat*>& queue);
-	static void writeSlowInfo(const std::string& file, uint64_t executionTime, const std::string& description, const std::string& extraDescription);
+	void writeSlowInfo(const std::string& file, uint64_t executionTime, const std::string& description, const std::string& extraDescription);
+	void flushSlowLogs();
 	static void writeStats(const std::string& file, const statsMap& stats, const std::string& extraInfo = "");
 
 	std::mutex statsLock;
+	std::unordered_map<std::string, std::ofstream> slowLogStreams;
 	struct {
 		std::forward_list<Task*> queue;
 		statsMap stats;
