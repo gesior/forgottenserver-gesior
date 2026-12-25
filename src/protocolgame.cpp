@@ -159,6 +159,9 @@ void ProtocolGame::release()
 	lastCamSyncMs = 0;
 
 	if (player && player->client == shared_from_this()) {
+		if (Casts::isBroadcasting(player)) {
+			Casts::setBroadcasting(player, false);
+		}
 		player->client.reset();
 		player->decrementReferenceCounter();
 		player = nullptr;
