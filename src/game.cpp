@@ -5368,6 +5368,7 @@ void Game::playerAcceptMarketOffer(uint32_t playerId, uint32_t timestamp, uint16
 
 	uint64_t totalPrice = static_cast<uint64_t>(offer.price) * amount;
 
+	Player* onlineBuyer = nullptr;
 	if (offer.type == MARKETACTION_BUY) {
 		DepotChest* depotChest = player->getDepotChest(player->getLastDepotId(), false);
 		if (!depotChest) {
@@ -5440,6 +5441,7 @@ void Game::playerAcceptMarketOffer(uint32_t playerId, uint32_t timestamp, uint16
 			IOLoginData::savePlayer(buyerPlayer);
 			delete buyerPlayer;
 		} else {
+			onlineBuyer = buyerPlayer;
 			buyerPlayer->onReceiveMail();
 		}
 	} else {
@@ -5503,6 +5505,10 @@ void Game::playerAcceptMarketOffer(uint32_t playerId, uint32_t timestamp, uint16
 		IOMarket::deleteOffer(offer.id);
 	} else {
 		IOMarket::acceptOffer(offer.id, amount);
+	}
+
+	if (onlineBuyer && onlineBuyer->isInMarket()) {
+		onlineBuyer->sendMarketEnter(onlineBuyer->getLastDepotId());
 	}
 
 	player->sendMarketEnter(player->getLastDepotId());
